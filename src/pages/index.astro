@@ -1,0 +1,160 @@
+---
+import { Plus, Keyboard, Volume2, Play, Pause, FolderOpen, Search, Blend, SlidersHorizontal, Library, Repeat2, X, Disc3, Headphones, Bot, SkipForward, Download, ThumbsUp, ThumbsDown } from '@lucide/astro';
+import '../style.css';
+const sides = ['A','B'];
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 42 36'%3E%3Cpath fill='%23185ffa' d='M0 27 8 9h7L7 27zm9 6L22 3h7L16 33zm12-6 8-18h7l-8 18zm10-4 5-11h6l-5 11z'/%3E%3C/svg%3E"/>
+  <title>Phase — DJ Console</title>
+</head>
+<body>
+<header><div class="bar">
+  <h1><svg width="42" height="36" viewBox="0 0 42 36" fill="currentColor" aria-hidden="true">
+    <path d="M0 27 8 9h7L7 27zm9 6L22 3h7L16 33zm12-6 8-18h7l-8 18zm10-4 5-11h6l-5 11z"/>
+  </svg>Phase</h1>
+  <button id="auto" aria-pressed="false" title="Play an automatic set from the library"><Bot size={19}/><span>Auto DJ</span></button>
+  <label class="master"><Volume2 size={19}/> Master <input aria-label="Master volume" type="range" value="70" id="master"/></label>
+  <button id="record" aria-pressed="false" title="Record the master mix"><i></i><span>REC</span></button>
+  <button id="outputs" aria-label="Headphone output" title="Headphone output"><Headphones size={18}/></button>
+  <button id="keys" aria-label="Keyboard shortcuts"><Keyboard size={19}/><span>Shortcuts</span></button>
+  <button id="import" class="dark"><Plus size={18}/>Import tracks</button>
+  <input id="files" type="file" accept="audio/*" multiple hidden/>
+</div></header>
+<main>
+  <section id="pilot" hidden aria-label="Auto DJ">
+    <Bot size={22}/><div><strong id="next"></strong><small id="plan"></small></div>
+    <button id="advance"><SkipForward size={15}/>Mix now</button>
+  </section>
+  <section class="scope" aria-label="Beat alignment">
+    <div class="lanes">
+      {sides.map(side=><div class={`lane ${side}`}><b>{side}</b><canvas width="2000" height="90" aria-label={`Scrolling waveform ${side}`}></canvas></div>)}
+    </div>
+    <div class="zoom">
+      <button aria-label="Zoom in">+</button><output>1×</output><button aria-label="Zoom out">−</button>
+    </div>
+  </section>
+  <div class="console">
+    {sides.map(side => <section class={`deck ${side}`} aria-label={`Deck ${side}`}>
+      <div class="info"><b class="badge">{side}</b><div class="meta"><h2></h2><small></small></div>
+        <div class="speed"><strong></strong><small>BPM</small></div>
+        <button class="load" aria-label={`Import onto deck ${side}`} title="Load audio file"><FolderOpen size={18}/></button>
+      </div>
+      <div class="screen">
+        <div><time></time><span></span></div>
+        <canvas height="140" width="1200"></canvas>
+        <aside class="markers" aria-hidden="true"></aside><i></i><input type="range" max="1000" value="0" aria-label={`Seek ${side}`}/>
+      </div>
+      <div class="assist">
+        <button class="quantize" aria-pressed="false" title="Snap new hot cues and loop starts to beats">Quantize</button>
+        <button class="keylock" aria-pressed="false" title="Keep the original pitch when changing tempo">Key lock</button>
+        <button class="anchor" title="Move the beat grid to the playhead">Set beat</button>
+        <button class="back" aria-label={`Nudge ${side} back 10 milliseconds`} title="Nudge −10 ms">−</button>
+        <button class="forward" aria-label={`Nudge ${side} forward 10 milliseconds`} title="Nudge +10 ms">+</button>
+      </div>
+      <div class="stage">
+        <div class="tempo">
+          <small>Tempo</small><input type="range" aria-label={`Tempo ${side}`} min="-16" max="16" step="0.1" value="0"/>
+          <output>0.0%</output>
+        </div>
+        <div class="rim">
+          <div class="disc" title="Drag horizontally to scrub">
+            <div class="sticker"><span>PHASE</span><b>{side}</b></div>
+          </div>
+        </div>
+        <div class="vinyl">
+          <button class="scratch" aria-pressed="false" title="Drag the record to scratch">Vinyl</button>
+          <button class="reverse" aria-pressed="false" title="Reverse playback">Rev</button>
+          <button class="slip" aria-pressed="false" title="Keep time behind loops, reverse and scratches">Slip</button>
+          <button class="monitor" aria-pressed="false" aria-label={`Monitor deck ${side}`} title="Headphone cue before channel volume"><Headphones size={16}/></button>
+        </div>
+      </div>
+      <div class="modes" role="group" aria-label={`Performance mode ${side}`}>
+        {['Hot cues','Beat loop','Beat jump','FX','Samples'].map((name,i)=><button aria-pressed={String(!i)}>{name}</button>)}
+        <button class="clear" aria-pressed="false" title="Select a saved pad to erase">Clear</button>
+      </div>
+      <div class="pads" role="group" aria-label={`Performance pads ${side}`}>
+        {Array.from({length:8},(_,i)=><button>{i+1}</button>)}
+      </div>
+      <div class="rack pads" role="group" aria-label={`Effects ${side}`} hidden>
+        {['Echo','Delay','Reverb','Flanger'].map(name=><button aria-pressed="false">{name}</button>)}
+        <button class="roll" aria-pressed="false" title="Loop half a beat, then catch up">½ Roll</button>
+        <label>Dry<input type="range" aria-label={`Effect mix ${side}`} value="35"/>Wet</label>
+      </div>
+      <div class="samples pads" role="group" aria-label={`Samples ${side}`} hidden>
+        {['Kick','Clap','Hat','Snare','Rim','Laser','Bass','Rise'].map(name=><button>{name}</button>)}
+      </div>
+      <input class="sample-file" type="file" accept="audio/*" hidden/>
+      <div class="transport">
+        <button class="cue" title="Pause and return to start">Cue</button>
+        <button class="play" aria-label={`Play or pause deck ${side}`} aria-pressed="false"><Play fill="currentColor" size={20}/><Pause fill="currentColor" size={20}/></button>
+        <button class="sync" title="Match tempo and align beats to the other deck" aria-pressed="false">Sync</button>
+        <button class="loop" aria-label={`Loop track ${side}`} aria-pressed="false" title="Repeat track"><Repeat2 size={19}/></button>
+      </div>
+    </section>)}
+    <section class="mixer" aria-label="Mixer">
+      <h3><SlidersHorizontal size={15}/>Mixer</h3>
+      {['Trim','High','Mid','Low','Filter'].map(band => <div class="eq">
+        {sides.map(side => <label class={`knob ${side}`} title={band==='Filter'?'Down: low-pass · Up: high-pass · Double-click to reset':`${band} · drag up or down, double-click to reset`}>
+          <input data-band={band} aria-label={`${side} ${band} ${band==='Filter'?'sweep':'(dB)'}`} type="range" min={band==='Trim'?-12:-24} max={band==='Trim'?12:24} value="0"/>
+        </label>)}
+        {band}
+      </div>)}
+      <div class="channels">
+        {sides.map(side => <div class={`channel ${side}`}>
+          <input type="range" value="80" aria-label={`Channel ${side} volume`}/>
+          <div class="meter"><div></div></div>
+        </div>)}
+      </div>
+      <label class="cross"><b>A</b><input type="range" aria-label="Crossfader" id="cross" max="1000" value="500"/><b>B</b></label>
+      <button id="blend" class="dark" title="Start an 8-second crossfade"><Blend size={18}/><span>Auto Blend</span></button>
+    </section>
+  </div>
+  <div id="feedback" hidden>
+    <strong></strong>
+    <button data-rating="good"><ThumbsUp size={15}/>Smooth</button>
+    <button data-rating="bad"><ThumbsDown size={15}/>Rough</button>
+  </div>
+  <section class="library">
+    <div class="tools"><Library size={21}/><h2>Track library</h2><small id="count"></small>
+      <button id="export" hidden title="Download saved transition ratings as JSON"><Download size={15}/><span>Ratings</span></button>
+      <label><Search size={16}/><input id="search" type="search" placeholder="Search tracks" aria-label="Search tracks"/></label>
+    </div>
+    <div class="row headings"><span>#</span><span>Track</span><span>Artist</span><span>BPM</span><span title="Estimated musical key">Key</span><span title="Loudness and tempo, 0–100">Energy</span><span>Duration</span><span>Load to</span></div>
+    <div id="list"></div>
+    <template id="track">
+      <div class="row">
+        <span></span><div><i><Disc3 size={19}/></i><strong></strong></div><span></span><span></span><span></span><span></span><span></span>
+        <div><button class="A">A</button><button class="B">B</button></div>
+      </div>
+    </template>
+  </section>
+  <div role="status" hidden></div>
+</main>
+<dialog id="phones"><button aria-label="Close"><X size={18}/></button><h2>Headphone cue</h2>
+  <p>Choose a second device or use a DJ splitter cable (left: master, right: cue). Cue bypasses the faders and stays out of the recording.</p>
+  <select aria-label="Headphone device"></select>
+  <button class="choose">Choose device</button>
+  <label>Cue level<input aria-label="Headphone volume" type="range" value="30"/></label>
+  <small></small>
+</dialog>
+<dialog id="help"><button aria-label="Close"><X size={18}/></button><h2>Keyboard shortcuts</h2>
+  <p>Auto DJ cycles through your imported songs, or the demos if none are imported. Use Mix now to transition early. Take over leaves playback running.</p>
+  <p>Play / pause decks A and B <kbd>Q / P</kbd></p>
+  <p>Cue decks A and B <kbd>A / L</kbd></p>
+  <p>Move crossfader <kbd>← / →</kbd></p>
+  <p>Auto Blend / cancel <kbd>Space</kbd></p>
+  <p>Tap a hot cue to save or recall it. Use Clear, then tap to erase.</p>
+  <p>Tap a beat loop again to exit. Beat jumps use the track BPM.</p>
+  <p>Set beat marks a beat at the playhead. Use − / + to nudge by 10 ms.</p>
+  <p>Sync matches tempo and aligns beats on playback. Drag a playing record to fine-tune.</p>
+  <p>Enable Vinyl to scratch. Slip keeps time while you scratch, reverse or loop.</p>
+  <p>Choose FX or Samples above the pads. Tap Load, then a sample pad to replace it.</p>
+  <small>Drag a record to seek. Double-click a slider or EQ knob to reset.</small>
+</dialog>
+<script src="../mixer.js"></script>
+</body>
+</html>
