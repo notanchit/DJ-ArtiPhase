@@ -31,9 +31,13 @@ Run tests with `node --test`.
 
 To choose the exact pair, load A and B, pause B, and press **Remix A → B**. This performs one handoff and leaves B playing. **Take over** cancels the routine.
 
+In Remix mode, the bot also checks both decoded waveforms while the current song plays. **Beat loop** means it found an outgoing attack and an incoming drop within tempo range. It repeats the outgoing beat, changes its playback speed to meet the new tempo, opens the incoming deck's filter over four beats, and tightens the loop to half and quarter beats. The time after **Beat loop** identifies the sampled beat. Without a reliable sample it can use hook chops, a blend or a fade. **Mix now** checks again at your current position.
+
 Choose **Auto DJ → Preview blend** to jump to five seconds before the planned handoff. **Mix now** instead replans at the current position. The embedded local model ranks tracks and cue points alongside tempo, key, energy and vocal overlap. It runs in the browser without a GPU.
 
 Auto DJ compares available candidates at their proposed mix points using timing, local pitch content, bass, loudness, vocal activity and the continuity model. Poor matches get shorter blends or fades. For large libraries it avoids the last 20 songs rather than forcing every track into a set. The manual **Remix A → B** option overrides automatic selection.
+
+The **Why** line shows the match and a possible follow-up, not a locked queue. Auto DJ considers the recent energy trend and looks one transition ahead for up to four close contenders. Your latest **Smooth** or **Rough** rating nudges that song pair in the same direction on future selections. Ratings stay in this browser and do not retrain the model.
 
 To refit after adding songs, run `node engine/train.mjs` from the project root with FFmpeg on PATH once the files have finished copying. Supported audio includes MP3 and WebM. The trainer caches local analysis under `stems/analysis/`, deduplicates exact copies, compares naturally adjacent four-second windows against shuffled alternatives and holds out whole tracks for evaluation before fitting `src/continuity.json` on all eligible songs. Its reported accuracy measures that ordering task, **not listener preference**. It doesn't train Demucs or consume crowd votes. Rebuild or refresh the console to use the updated weights.
 

@@ -126,8 +126,8 @@ function fit(from,to,plan,rate){
   return {cost,level,harmony,continuity,clash}
 }
 
-export function chooseMix(current,bpm,pool,position=0,rate=1,remix=false,now=false){
-  let best,bestCost=Infinity
+function rankMixes(current,bpm,pool,position,rate,remix,now){
+  const choices=[]
   for(const t of pool){
     const ratio=bpm/t.bpm
     const gap=ratio>0&&Number.isFinite(ratio)?Math.abs(Math.log2(ratio)):1
@@ -144,7 +144,52 @@ export function chooseMix(current,bpm,pool,position=0,rate=1,remix=false,now=fal
     }
     const cost=gap*110+(gap>.1?12:0)+(steady?0:6)+(t.stable===false?3:0)+Math.abs(t.energy-current.energy)*.2
       -(compatible(current.key,t.key)?4:0)+match.cost+(plan.crowded?4:0)-(plan.remix?5:0)
-    if(cost<bestCost){best={track:t,plan,cost};bestCost=cost}
+    choices.push({track:t,plan,cost,match})
+  }
+  return choices.sort((a,b)=>a.cost-b.cost)
+}
+
+export function chooseMix(current,bpm,pool,position=0,rate=1,remix=false,now=false){
+  return rankMixes(current,bpm,pool,position,rate,remix,now)[0]
+}
+
+// Look ahead only among competitive handoffs. A good follow-up can't rescue a bad first mix.
+export function planSet(history,pool,position,rate,remix,ratings=[]){
+  const current=history.at(-1),bpm=current.bpm*rate
+  const recent=history.slice(-3)
+  const trend=(current.energy-recent[0].energy)/Math.max(1,recent.length-1)
+  const target=current.energy+Math.max(-6,Math.min(6,trend))
+  const choices=rankMixes(current,bpm,pool,position,rate,remix,false)
+  const same=(saved,track)=>saved?.digest?saved.digest===track.digest:
+    saved?.title&&saved.title===track.title&&saved.bpm===track.bpm
+  for(const c of choices){
+    c.rating=ratings.findLast(r=>same(r?.from,current)&&same(r.to,c.track))?.rating
+    c.cost+=c.rating==='bad'?15:c.rating==='good'?-3:0
+    c.cost+=Math.abs(c.track.energy-target)*.18
+  }
+  choices.sort((a,b)=>a.cost-b.cost)
+  const limit=choices[0].cost+4
+  let best,score=Infinity
+  for(const c of choices.slice(0,4)){
+    if(c.cost>limit)break
+    const {track,plan,match}=c
+    const after=plan.entry+plan.seconds*plan.rate
+    const nextBpm=track.bpm*plan.rate
+    const options=pool.filter(t=>t!==track)
+    const proximity=t=>Math.abs(t.bpm-nextBpm)+.25*Math.abs(t.energy-track.energy)
+    options.sort((a,b)=>proximity(a)-proximity(b))
+    const follow=chooseMix(track,nextBpm,options.slice(0,10),after,plan.rate,remix)
+    const total=c.cost+.22*Math.min(24,follow?.cost??0)
+    if(total>=score)continue
+    score=total
+    const reasons=[]
+    if(c.rating==='good')reasons.push('You rated this pair Smooth')
+    if(bpm&&track.bpm)reasons.push(`${+bpm.toFixed(1)} → ${track.bpm} BPM`)
+    if(match.harmony>=.65)reasons.push('similar notes')
+    if(match.level<=2)reasons.push('even loudness')
+    if(Math.abs(track.energy-target)<=5)reasons.push('fits the energy trend')
+    if(follow)reasons.push(`possible follow-up: ${follow.track.title}`)
+    best={track,plan,reason:reasons.join(' · ')}
   }
   return best
 }

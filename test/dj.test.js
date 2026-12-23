@@ -1,8 +1,30 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {analyze,keyLabel,chooseTrack,chooseMix,transition} from '../src/dj.js'
+import {analyze,keyLabel,chooseTrack,chooseMix,planSet,transition} from '../src/dj.js'
 
 const track={bpm:120,origin:.125,duration:64.125,energy:60,mids:[],key:{root:0,minor:false}}
+
+test('set planning considers a follow-up and recent energy, not just a single pair',()=>{
+  const left={...track,bpm:117,title:'Left'},right={...track,bpm:123.1,title:'Right'}
+  const pool=[left,right,{...track,bpm:124,title:'Next'}]
+  // A fade leaves the incoming deck at its native tempo.
+  const source={...track,stable:false}
+  assert.equal(chooseTrack(source,120,pool),left)
+  const choice=planSet([source],pool,0,1,false)
+  assert.equal(choice.track,right)
+  assert.match(choice.reason,/possible follow-up: Next/)
+  const down={...track,energy:55},up={...track,energy:65}
+  assert.equal(planSet([{...track,energy:50},track],[down,up],0,1,false).track,up)
+})
+
+test('latest directional rating affects future sets but cannot block the only option',()=>{
+  const from={...track,digest:'a'},to={...track,digest:'b'},alt={...track,digest:'c'}
+  const ratings=[{from,to,rating:'bad'}]
+  assert.equal(planSet([from],[to,alt],0,1,false,ratings).track,alt)
+  assert.equal(planSet([from],[to],0,1,false,ratings).track,to)
+  ratings.push({from,to,rating:'good'})
+  assert.equal(planSet([from],[alt,to],0,1,false,ratings).track,to)
+})
 
 test('analysis distinguishes a C major chord from silence',()=>{
   const sampleRate=8000

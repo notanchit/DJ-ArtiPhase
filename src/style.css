@@ -241,6 +241,14 @@ kbd{float:right;font-weight:bold}
 .workshop>div:first-child{flex:1 1 260px}
 .workshop small{display:block;margin-top:4px;line-height:1.4}
 .workshop button{height:34px}
+#language-options{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:0;border:0;min-width:0;flex:3 1 550px}
+#language-options label{display:flex;align-items:center;gap:5px;font-size:13px;cursor:pointer}
+#language-options input{accent-color:var(--blue);margin:0}
+#language-options label:has(:checked){color:var(--blue);font-weight:650}
+.row select.language{max-width:95%;font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:5px;padding:4px}
+@media(max-width:700px){
+ #list .row>span:nth-child(3){display:block;grid-row:2;grid-column:1;margin:4px 0 0 0}
+}
 .workshop select{font:13px var(--mono);max-width:100%;width:240px;height:34px;border-radius:5px}
 #requests{flex-basis:100%}
 #requests>div{padding-top:8px}

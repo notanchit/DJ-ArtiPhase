@@ -2,6 +2,7 @@
 import { Plus, Keyboard, Volume2, Play, Pause, FolderOpen, Search, Blend, SlidersHorizontal, Library, Repeat2, X, Disc3, Headphones, Bot, SkipForward, Download, ThumbsUp, ThumbsDown } from '@lucide/astro';
 import '../style.css';
 import { GraduationCap, Swords, Radio, Cable } from '@lucide/astro';
+import {languages} from '../languages.js'
 const sides = ['A','B'];
 ---
 <!doctype html>
@@ -31,6 +32,7 @@ const sides = ['A','B'];
     <button aria-controls="battle" aria-expanded="false"><Swords size={16}/>Battle</button>
     <button aria-controls="party" aria-expanded="false"><Radio size={17}/>Party<span id="audience"></span></button>
     <button aria-controls="midi" aria-expanded="false"><Cable size={16}/>MIDI</button>
+    <button aria-controls="languages" aria-expanded="false">Languages: All</button>
     <label>Auto DJ <select id="style" aria-label="Auto DJ style">
       <option value="remix">Remix</option>
       <option value="smooth">Smooth</option>
@@ -39,6 +41,16 @@ const sides = ['A','B'];
     <small id="scan" aria-live="polite"></small>
     <small id="live"></small>
   </nav>
+  <section id="languages" class="workshop" hidden aria-label="Auto DJ languages and styles">
+    <div><strong>Auto DJ languages &amp; styles</strong><small id="language-count" aria-live="polite"></small>
+      <small>Combine any choices. Tags are estimates from folders and filenames. Correct them in the track library.</small>
+    </div>
+    <fieldset id="language-options">
+      <button id="all-languages">All tracks</button><button id="indian">Indian mix</button>
+      {languages.map(lang=><label><input type="checkbox" value={lang}/>{lang}</label>)}
+      <label><input type="checkbox" id="shuffle-languages"/>Shuffle languages</label>
+    </fieldset>
+  </section>
   <section id="practice" class="workshop" hidden>
     <div><strong>Beatmatching practice</strong><small id="coach"></small></div>
     <button id="drill">Start drill</button>
@@ -58,7 +70,7 @@ const sides = ['A','B'];
     <button id="connect">Connect MIDI</button><button id="learn" hidden>Map control</button><button id="unmap" hidden>Clear maps</button>
   </section>
   <section id="pilot" hidden aria-label="Auto DJ">
-    <Bot size={22}/><div><strong id="next"></strong><small id="plan"></small></div>
+    <Bot size={22}/><div><strong id="next"></strong><small id="plan"></small><small id="why"></small></div>
     <button id="preview" title="Jump to five seconds before the planned transition"><Play size={14}/>Preview blend</button>
     <button id="advance"><SkipForward size={15}/>Mix now</button>
   </section>
@@ -160,7 +172,7 @@ const sides = ['A','B'];
     <div id="list"></div>
     <template id="track">
       <div class="row">
-        <span></span><div><i><Disc3 size={19}/></i><strong></strong></div><span></span><span></span><span></span><span></span><span></span>
+        <span></span><div><i><Disc3 size={19}/></i><strong></strong></div><span><select class="language">{languages.map(lang=><option>{lang}</option>)}</select></span><span></span><span></span><span></span><span></span>
         <div><button class="A">A</button><button class="B">B</button></div>
       </div>
     </template>
