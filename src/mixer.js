@@ -4,6 +4,7 @@ import {rack,sampler,reversed,scratchSlice} from './performance'
 import {recording,headphones} from './outputs'
 import {analyze,keyLabel,chooseTrack,transition,trainingTracks} from './dj'
 import {party} from './party'
+import {perform,remixPlan} from './remix'
 import {midi} from './midi'
 const $=s=>document.querySelector(s)
 const all=s=>[...document.querySelectorAll(s)]
@@ -237,7 +238,7 @@ function makeDeck(side,index){
   })
   function position(){
     if(!source)return offset
-    const t=offset+(audio.currentTime-started)*rate*(backward?-1:1)
+    const t=offset+Math.max(0,audio.currentTime-started)*rate*(backward?-1:1)
     if(region)return region.start+(t-region.start)%(region.end-region.start)
     return repeat?(t%track.duration+track.duration)%track.duration:Math.max(0,Math.min(t,track.duration))
   }
@@ -257,7 +258,7 @@ function makeDeck(side,index){
     offset=at
     play.setAttribute('aria-pressed','false')
   }
-  function start(align=true){
+  function start(align=true,when=audio.currentTime){
     audio.resume()
     if(source)return
     if(backward&&offset<=0)offset=track.duration
@@ -272,12 +273,12 @@ function makeDeck(side,index){
       source.loopEnd=region.end
     }
     source.connect(locked?processor:input)
-    started=audio.currentTime
+    started=when
     source.onended=()=>{
       if(backward&&ghost)reverse.click()
       else stop(0)
     }
-    source.start(0,backward?track.duration-offset:offset)
+    source.start(when,backward?track.duration-offset:offset)
     if(region||backward)remember(region?.roll)
     play.setAttribute('aria-pressed','true')
   }
@@ -344,7 +345,7 @@ function makeDeck(side,index){
     quantize.disabled=find('.anchor').disabled=!track.bpm
     if(!track.bpm)quantize.setAttribute('aria-pressed','false')
     changeRate(1)
-    find('strong').title=track.stable===false?'Uncertain beat grid · Auto DJ will fade':track.file?'Estimated tempo':''
+    find('strong').title=track.stable===false?'Uncertain beat grid · avoid long blends':track.file?'Estimated tempo':''
     waveform(find('canvas'),track.buffer,color)
     return true
   }
@@ -511,6 +512,7 @@ $('#search').oninput=library
 library()
 
 const auto=$('#auto'),advance=$('#advance'),preview=$('#preview'),pilot=$('#pilot')
+const style=$('#style'),pair=$('#pair')
 const lows=all('input[data-band="Low"]')
 let session,lastBlend,ratings=[]
 try{
@@ -542,8 +544,13 @@ function bass(index,cut){
 function takeOver(){
   if(!session)return
   clearInterval(session.timer)
+  if(session.cleanup){
+    session.cleanup()
+    mix(session.side*1000)
+  }
   if(session.blending){bass(0,0);bass(1,0)}
   session=null
+  pair.disabled=style.disabled=!!duel
   auto.setAttribute('aria-pressed','false')
   auto.querySelector('span').textContent='Auto DJ'
   pilot.hidden=true
@@ -553,6 +560,19 @@ for(const event of ['click','input','pointerdown']){
   $('.console').addEventListener(event,e=>{
     if(e.target.closest('button:not(.monitor),input,.disc'))takeOver()
   },true)
+}
+async function instrumental(track){
+  if(!track.vocals)return
+  try{
+    const res=await fetch('/phase-riff/'+track.digest,{headers:{'X-Phase':'tracks'}})
+    if(res.ok)return await audio.decodeAudioData(await res.arrayBuffer())
+  }catch{
+    // An unprocessed or unavailable stem falls back to sampling the stereo mix.
+  }
+}
+function planMix(from,to,now=false){
+  const args=[from.track,to.track,from.position(),from.rate,now]
+  return ((session?.pair||style.value==='remix')&&remixPlan(...args,session?.riff??duel?.riff))||transition(...args)
 }
 async function queueNext(){
   const run=session
@@ -575,11 +595,17 @@ async function queueNext(){
   if(session!==run)return
   library()
   session.blending=false
-  session.plan=transition(from.track,next,from.position(),from.rate)
+  session.riff=null
+  if((session.pair||style.value==='remix')&&from.bpm&&next.bpm){
+    const riff=await instrumental(next)
+    if(session!==run)return
+    session.riff=riff
+  }
+  session.plan=planMix(from,to,session.pair)
   $('#next').textContent=`Up next on ${side?'A':'B'} · ${next.title}`
   session.summary=`Local model · ${trainingTracks} tracks · ${next.bpm||'—'} BPM · ${keyLabel(next.key)} · Energy ${next.energy}`
   if(from.track.vocals||next.vocals)session.summary+=' · Vocal map'
-  advance.disabled=preview.disabled=false
+  advance.disabled=preview.disabled=!!session.pair
 }
 preview.onclick=()=>{
   const from=decks[session.side]
@@ -592,48 +618,68 @@ preview.onclick=()=>{
 }
 advance.onclick=()=>{
   const {side}=session,from=decks[side]
-  session.plan=transition(from.track,decks[1-side].track,from.position(),from.rate,true)
+  session.plan=planMix(from,decks[1-side],true)
   advance.disabled=preview.disabled=true
 }
 function conduct(){
   const {side,plan}=session
   if(!plan)return
   const from=decks[side],to=decks[1-side]
-  const description=plan.beats?`${plan.beats}-beat blend · bass swap`:
+  const description=plan.remix?`8-beat build · ${session.riff?'instrumental':'sample'} chops → drop`:
+    plan.beats?`${plan.beats}-beat blend · bass swap`:
     plan.crowded?'Quick fade · vocal overlap':
     from.track.stable===false||to.track.stable===false?'Short fade · uncertain grid':'Short fade · no tempo stretch'
   if(!session.blending){
     const until=(plan.start-from.position())/from.rate
-    if(from.playing&&until>0){
+    if(from.playing&&until>(plan.remix ? .15 : 0)){
       if(until<=5)preview.disabled=true
       const text=`${session.summary} · ${description} in ${clock(Math.ceil(until))}`
       if($('#plan').textContent!==text)$('#plan').textContent=text
       return
     }
     if(!from.playing){
+      if(session.duel)return takeOver()
       mix((1-side)*1000)
       to.start(false)
+      if(session.pair)return takeOver()
       session.side=1-side
       return queueNext()
     }
     session.blending=true
-    session.begin=audio.currentTime+until
+    session.begin=audio.currentTime+(plan.remix?Math.max(.01,until):until)
     advance.disabled=preview.disabled=true
-    if(plan.beats)bass(1-side,18)
     to.changeRate(plan.rate)
-    to.stop(plan.entry-until*plan.rate)
-    to.start(false)
+    if(plan.remix){
+      session.cleanup=perform(audio,master,from,to,plan,session.riff,session.begin)
+    }else{
+      if(plan.beats)bass(1-side,18)
+      to.stop(plan.entry-until*plan.rate)
+      to.start(false)
+    }
     $('#next').textContent=`${from.track.title} → ${to.track.title}`
   }
-  const progress=Math.min(1,(audio.currentTime-session.begin)/plan.seconds)
-  mix(1000*(side+(1-2*side)*progress))
-  if(plan.beats){
+  const progress=Math.max(0,Math.min(1,(audio.currentTime-session.begin)/plan.seconds))
+  const value=1000*(side+(1-2*side)*progress)
+  if(plan.remix){
+    cross.value=value
+    bass(side,Math.min(18,progress*54))
+    const stage=progress<.5?'Hook chops':progress<.75?'Beat switch':'Drum roll'
+    if(session.duel)rules.textContent=`${stage} · Drop in ${Math.ceil((1-progress)*8)} beats`
+    else $('#next').textContent=`${stage} → ${to.track.title}`
+  }else mix(value)
+  if(plan.beats&&!plan.remix){
     const swap=Math.min(1,Math.max(0,(progress-.4)*5))
     bass(side,18*swap)
     bass(1-side,18*(1-swap))
   }
   $('#plan').textContent=`${session.summary} · ${description} · ${Math.round(progress*100)}%`
   if(progress<1)return
+  if(plan.remix){
+    session.cleanup()
+    session.cleanup=null
+    mix((1-side)*1000)
+    if(session.duel)rules.textContent=`Drop · ${to.track.title}`
+  }
   if(session.duel){
     from.stop(0)
     takeOver()
@@ -645,22 +691,29 @@ function conduct(){
   $('#feedback').hidden=false
   from.stop(0)
   bass(side,0)
+  if(session.pair)return takeOver()
   session.side=1-side
   queueNext()
 }
-auto.onclick=async()=>{
+pair.onclick=()=>startSet(true)
+auto.onclick=()=>startSet(false)
+async function startSet(single){
   if(session)return takeOver()
   const local=tracks.some(t=>t.file)
-  const pool=tracks.filter(t=>!!t.file===local&&t.duration>=8)
+  const pool=single?decks.map(d=>d.track):tracks.filter(t=>!!t.file===local&&t.duration>=8)
+  if(single&&(pool[0]===pool[1]||pool.some(t=>t.duration<16)||decks[1].playing)){
+    return status('Load two different songs of at least 16 seconds and pause B.')
+  }
   if(pool.length<2)return status('Auto DJ needs two tracks at least 8 seconds long.')
   if(decks.every(d=>d.playing))return status('Pause one deck to give Auto DJ room to mix.')
-  const side=decks[1].playing||(!decks[0].playing&&cross.valueAsNumber>500)?1:0,from=decks[side]
+  const side=!single&&(decks[1].playing||(!decks[0].playing&&cross.valueAsNumber>500))?1:0,from=decks[side]
   if(from.playing&&(!pool.includes(from.track)||from.looping)){
     return status('Pause the current deck or play a library track forward without loops.')
   }
   cancel()
   armSync()
-  const run=session={side,pool,played:new Set(),levels:lows.map(k=>k.valueAsNumber)}
+  const run=session={side,pair:single,pool,played:new Set(),levels:lows.map(k=>k.valueAsNumber)}
+  pair.disabled=style.disabled=true
   if(!from.playing&&(!pool.includes(from.track)||from.looping)){
     audio.resume()
     if(!await from.load(pool[0],()=>session===run)){
@@ -737,7 +790,7 @@ async function addTrack(file,cache,keepBuffer=false){
   if(keepBuffer)track.buffer=buffer
   if(file.digest)tracks.splice(tracks.findLastIndex(t=>t.file)+1,0,track)
   else tracks.unshift(track)
-  if(session?.pool?.[0].file&&track.duration>=8)session.pool.push(track)
+  if(!session?.pair&&session?.pool?.[0].file&&track.duration>=8)session.pool.push(track)
   return track
 }
 files.onchange=async()=>{
@@ -759,7 +812,7 @@ async function scanFolder(){
   if(!['localhost','127.0.0.1','[::1]'].includes(location.hostname))return
   const progress=$('#scan')
   progress.textContent='Checking tracks folder…'
-  auto.disabled=true
+  pair.disabled=auto.disabled=true
   let skipped=0,loaded=0
   try{
     const res=await folderRequest()
@@ -781,14 +834,16 @@ async function scanFolder(){
         if(loaded===2&&decks.every(d=>d.track.file)){
           tracks.splice(tracks.indexOf(demos[0]),demos.length)
         }
-        if(loaded===2&&!duel)auto.disabled=false
+        if(loaded===2&&!duel)pair.disabled=auto.disabled=false
         if(loaded<=2||loaded%5===0)library()
       }catch{skipped++}
     }
     library()
     progress.textContent=skipped?`${skipped} skipped`:''
   }catch{progress.textContent='Folder unavailable · use Import tracks'}
-  finally{if(!duel)auto.disabled=false}
+  finally{
+    if(!duel&&!session)pair.disabled=auto.disabled=false
+  }
 }
 $('#keys').onclick=()=>$('#help').showModal()
 let duel,score=[0,0]
@@ -801,10 +856,10 @@ const publish=party(audio,output,tracks,decks,async(i,track)=>{
   return true
 },()=>({battle:duel?.id,round:duel?.round}),votes=>{score=votes;showScore()},status)
 midi(status)
-for(const tab of all('.studio button')){
+for(const tab of all('.studio button[aria-controls]')){
   tab.onclick=()=>{
     const panel=$('#'+tab.getAttribute('aria-controls')),open=panel.hidden
-    for(const other of all('.studio button'))other.setAttribute('aria-expanded','false')
+    for(const other of all('.studio button[aria-controls]'))other.setAttribute('aria-expanded','false')
     for(const section of all('.workshop'))section.hidden=true
     tab.setAttribute('aria-expanded',String(open))
     panel.hidden=!open
@@ -878,7 +933,11 @@ compete.onclick=()=>{
   if(duel?.round==='ready')return battleStage('bot')
   if(duel?.round==='vote')return battleStage('done')
   if(decks[0].track===decks[1].track||decks.some(d=>d.track.duration<16))return status('Load two different tracks of at least 16 seconds.')
-  duel={id:crypto.randomUUID()}
+  pair.disabled=style.disabled=true
+  const match=duel={id:crypto.randomUUID()}
+  if(style.value==='remix')instrumental(decks[1].track).then(riff=>{
+    if(duel===match)match.riff=riff
+  })
   score=[0,0]
   battleStage('human')
 }
@@ -887,6 +946,7 @@ abort.onclick=()=>{
   cancel()
   decks.forEach(d=>d.stop(0))
   duel=null
+  pair.disabled=style.disabled=false
   abort.hidden=true
   compete.hidden=$('.console').inert=$('.library').inert=auto.disabled=$('#import').disabled=$('#blend').disabled=false
   compete.textContent='Start my round'
@@ -901,10 +961,10 @@ setInterval(()=>{
   const elapsed=audio.currentTime-duel.start
   $('#live').textContent=`${$('#round').textContent} · ${Math.max(0,Math.ceil(16-elapsed))}s`
   if(elapsed>=16)return battleStage(duel.round==='human'?'ready':'vote')
-  if(duel.round==='bot'&&elapsed>=5&&!duel.mixed){
+  if(duel.round==='bot'&&elapsed>=(style.value==='remix'?3:5)&&!duel.mixed){
     duel.mixed=true
-    const plan=transition(decks[0].track,decks[1].track,decks[0].position(),1,true)
-    session={side:0,duel:true,plan,levels:[0,0],summary:'Battle',timer:setInterval(conduct,25)}
+    const plan=planMix(decks[0],decks[1],true)
+    session={side:0,duel:true,plan,riff:duel.riff,levels:[0,0],summary:'Battle',timer:setInterval(conduct,25)}
   }
 },100)
 all('dialog').forEach(dialog=>dialog.querySelector('button').onclick=()=>dialog.close())

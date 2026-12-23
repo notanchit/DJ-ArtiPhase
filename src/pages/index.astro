@@ -31,6 +31,11 @@ const sides = ['A','B'];
     <button aria-controls="battle" aria-expanded="false"><Swords size={16}/>Battle</button>
     <button aria-controls="party" aria-expanded="false"><Radio size={17}/>Party<span id="audience"></span></button>
     <button aria-controls="midi" aria-expanded="false"><Cable size={16}/>MIDI</button>
+    <label>Auto DJ <select id="style" aria-label="Auto DJ style">
+      <option value="remix">Remix</option>
+      <option value="smooth">Smooth</option>
+    </select></label>
+    <button id="pair" title="Perform a single remix with the loaded decks">Remix A → B</button>
     <small id="scan" aria-live="polite"></small>
     <small id="live"></small>
   </nav>
@@ -170,7 +175,7 @@ const sides = ['A','B'];
   <small></small>
 </dialog>
 <dialog id="help"><button aria-label="Close"><X size={18}/></button><h2>Keyboard shortcuts</h2>
-  <p>Auto DJ cycles through your imported songs, or the demos if none are imported. Use Mix now to transition early. Take over leaves playback running.</p>
+  <p>Remix builds a custom beat and chops the next hook before the drop. Smooth uses classic blends. Preview blend skips ahead; Mix now starts on the next available bar. Take over returns manual control.</p>
   <p>Play / pause decks A and B <kbd>Q / P</kbd></p>
   <p>Cue decks A and B <kbd>A / L</kbd></p>
   <p>Move crossfader <kbd>← / →</kbd></p>

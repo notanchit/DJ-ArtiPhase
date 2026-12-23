@@ -1,22 +1,31 @@
 // Self-supervised task: distinguish adjacent four-second windows from shuffled ones.
 import {createHash} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
-import {readFileSync,readdirSync,writeFileSync} from 'node:fs'
+import {mkdirSync,readFileSync,readdirSync,writeFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {analyze} from '../src/dj.js'
+import {autoGrid} from '../src/audio.js'
 import {distance,predict,section} from '../src/continuity.js'
 
 const files=new Map()
-for(const name of readdirSync('tracks',{recursive:true}).filter(n=>/\.mp3$/i.test(n))){
+for(const name of readdirSync('tracks',{recursive:true}).filter(n=>/\.(mp3|webm|wav|flac|m4a|aac|ogg|opus)$/i.test(n))){
   const path=resolve('tracks',name)
   files.set(createHash('sha256').update(readFileSync(path)).digest('hex'),path)
 }
-if(files.size<5)throw Error('Need at least five distinct MP3s in tracks/')
+if(files.size<5)throw Error('Need at least five distinct audio files in tracks/')
 const songs=[]
-for(const [,path] of [...files].sort(([a],[b])=>a.localeCompare(b))){
-  const raw=execFileSync('ffmpeg',['-nostdin','-v','error','-i',path,'-vn','-af','pan=mono|c0=c0','-ar','48000','-f','f32le','pipe:1'],{maxBuffer:256*1024**2})
+mkdirSync('stems/analysis',{recursive:true})
+for(const [digest,path] of [...files].sort(([a],[b])=>a.localeCompare(b))){
+  let raw
+  try{
+    raw=execFileSync('ffmpeg',['-nostdin','-v','error','-i',path,'-vn','-af','pan=mono|c0=c0','-ar','48000','-f','f32le','pipe:1'],{maxBuffer:512*1024**2})
+  }catch(error){console.warn('Skipping',path,error.code);continue}
   const data=new Float32Array(raw.buffer,raw.byteOffset,raw.length/4)
-  const {sections}=analyze({sampleRate:48000,getChannelData:()=>data})
+  const buffer={sampleRate:48000,duration:data.length/48000,getChannelData:()=>data}
+  const grid=autoGrid(buffer)
+  const stats={duration:buffer.duration,...grid,...analyze(buffer,grid.bpm)}
+  writeFileSync(`stems/analysis/${digest}.json`,JSON.stringify(stats))
+  const {sections}=stats
   const windows=[]
   for(let i=0;i+8<=sections.length;i+=2)windows.push(section(sections,i/2))
   if(windows.length>=24)songs.push(windows)
@@ -58,6 +67,7 @@ function fit(pairs){
   return model
 }
 
+if(songs.length<6)throw Error('Need at least six usable tracks for a separate holdout')
 const split=Math.floor(songs.length*.8)
 const held=examples(songs.slice(split))
 const trial=fit(examples(songs.slice(0,split)))

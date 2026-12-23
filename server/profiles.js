@@ -33,9 +33,10 @@ async function scan(){
 // Only the host can enumerate tracks or read by digest. Guests get the live mix only.
 export async function profiles(req,res,next){
   const match=/^\/phase-map\/([a-f0-9]{64})$/.exec(req.url)
+  const riff=/^\/phase-riff\/([a-f0-9]{64})$/.exec(req.url)
   const list=req.url==='/phase-tracks'
   const song=/^\/phase-tracks\/([a-f0-9]{64})$/.exec(req.url)
-  if(!match&&!list&&!song)return next()
+  if(!match&&!list&&!song&&!riff)return next()
   if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress)||
     !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(req.headers.host)||
     (req.headers.origin&&req.headers.origin!==`http://${req.headers.host}`)||
@@ -51,8 +52,8 @@ export async function profiles(req,res,next){
     }catch{res.writeHead(500).end()}
     return
   }
-  if(song){
-    const path=files.get(song[1])?.path
+  if(song||riff){
+    const path=riff?fileURLToPath(new URL(`../stems/${riff[1]}/other.flac`,import.meta.url)):files.get(song[1])?.path
     if(!path||await realpath(path).catch(()=>null)!==path)return res.writeHead(404).end()
     res.setHeader('Content-Type','application/octet-stream')
     await pipeline(createReadStream(path),res).catch(()=>res.destroy())

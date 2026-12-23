@@ -91,7 +91,7 @@ export function rack(audio,tail,find){
   return {output,reset,tempo}
 }
 
-function drum(audio,i){
+export function drum(audio,i){
   const length=[.4,.26,.12,.3,.13,.55,.65,1.6][i]
   const sample=audio.createBuffer(1,Math.round(audio.sampleRate*length),audio.sampleRate)
   const data=sample.getChannelData(0)

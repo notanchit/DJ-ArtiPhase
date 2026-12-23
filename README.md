@@ -27,6 +27,10 @@ Run tests with `node --test`.
 
 ## Auto DJ training
 
+**Remix** builds an eight-beat break during the song. It samples the incoming instrumental stem when available, otherwise the full mix, adds programmed drums and rhythmic cuts, then drops into an energetic section at the incoming song’s own tempo. This is live sequencing, not a newly trained generative model. When tempo or usable audio is missing it falls back to the regular transition. Choose **Smooth** before starting for classic end-of-song blends. Battles follow the selected style.
+
+To choose the exact pair, load A and B, pause B, and press **Remix A → B**. This performs one handoff and leaves B playing. **Take over** cancels the routine.
+
 Choose **Auto DJ → Preview blend** to jump to five seconds before the planned handoff. **Mix now** instead replans at the current position. The embedded local model ranks tracks and cue points alongside tempo, key, energy and vocal overlap. It runs in the browser without a GPU.
 
 To refit it, place MP3s under `tracks/` and run `node engine/train.mjs` from the project root with FFmpeg on PATH. It deduplicates exact copies, compares naturally adjacent four-second windows against shuffled alternatives and holds out whole tracks for evaluation before fitting `src/continuity.json` on all eligible songs. Its reported accuracy measures that ordering task, **not listener preference**. It doesn't train Demucs or consume crowd votes. Rebuild or refresh the console to use the updated weights.

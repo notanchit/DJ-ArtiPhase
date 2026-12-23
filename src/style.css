@@ -229,6 +229,8 @@ kbd{float:right;font-weight:bold}
 }
 .studio,.workshop,#requests>div,#ballot div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .studio{margin-top:12px}
+.studio label{font-size:13px;font-weight:600}
+#style{font:inherit;color:var(--blue);background:white;border:1px solid var(--line);border-radius:6px;padding:6px}
 .studio button{height:33px;padding:0 12px;background:transparent;box-shadow:none;border-color:transparent}
 .studio button:hover{background:#f8f8f6}
 .studio button[aria-expanded=true]{background:#24262a;color:white}

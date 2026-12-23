@@ -3,15 +3,17 @@ import model from './continuity.json' with {type:'json'}
 
 export const trainingTracks=model.tracks
 
-// Sample pitch-class energy across the song, then compare major/minor triads.
-function estimateKey(data,rate){
+// Keep local pitch profiles: a song's breakdown and chorus can be in different keys.
+function harmony(data,rate){
   const chroma=new Float64Array(12)
+  const pitches=[]
   const stride=Math.max(1,Math.floor(rate/4000))
   const length=Math.min(1024,Math.floor(data.length/stride))
-  if(length<512)return null
+  if(length<512)return {key:null,pitches}
   const frame=new Float32Array(length)
-  for(let i=0;i<20;i++){
-    const start=Math.floor((data.length-length*stride)*(i+.5)/20)
+  for(let i=0;i<data.length;i+=rate){
+    const local=new Float64Array(12)
+    const start=Math.min(data.length-length*stride,i+Math.floor(rate*.25))
     for(let j=0;j<length;j++){
       let sum=0
       for(let k=0;k<stride;k++)sum+=data[start+j*stride+k]
@@ -26,8 +28,13 @@ function estimateKey(data,rate){
         b=a
         a=next
       }
-      chroma[note%12]+=Math.sqrt(Math.max(0,a*a+b*b-factor*a*b))
+      local[note%12]+=Math.sqrt(Math.max(0,a*a+b*b-factor*a*b))
     }
+    const mean=local.reduce((a,b)=>a+b,0)/12
+    pitches.push(Array.from(local,(x,k)=>{
+      chroma[k]+=x
+      return Math.round(100*Math.max(0,x-mean)/(mean||1))
+    }))
   }
   const total=chroma.reduce((a,b)=>a+b,0)
   let best=.38,key=null
@@ -40,7 +47,7 @@ function estimateKey(data,rate){
       }
     }
   }
-  return key
+  return {key,pitches}
 }
 
 export function analyze(buffer,bpm,root){
@@ -73,8 +80,8 @@ export function analyze(buffer,bpm,root){
   const rms=Math.sqrt(power/data.length)
   const energy=Math.max(0,Math.min(100,Math.round(100+50*Math.log10(rms)+((bpm||120)-120)*.6)))
   // Demo sequences use a minor pattern and supply their tonic in Hz.
-  const key=root?{root:Math.round(69+12*Math.log2(root/440))%12,minor:true}:estimateKey(data,rate)
-  return {key,energy,mids,sections}
+  const {key,pitches}=harmony(data,rate)
+  return {key:root?{root:Math.round(69+12*Math.log2(root/440))%12,minor:true}:key,energy,mids,sections,pitches}
 }
 
 export function keyLabel(key){
