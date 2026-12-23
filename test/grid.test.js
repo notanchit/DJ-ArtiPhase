@@ -1,6 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {beatGrid,nearestBeat} from '../src/audio.js'
+import {autoGrid,beatGrid,nearestBeat} from '../src/audio.js'
+
+test('Auto DJ rejects a half-beat shift even when both sections are 120 BPM',()=>{
+  const sampleRate=8000,duration=120
+  const samples=new Float32Array(sampleRate*duration)
+  const buffer={sampleRate,duration,getChannelData:()=>samples}
+  for(let i=0;i<samples.length;i+=4000)samples[i]=1
+  assert.equal(autoGrid(buffer).stable,true)
+  samples.fill(0,samples.length/2)
+  for(let i=samples.length/2+2000;i<samples.length;i+=4000)samples[i]=1
+  assert.equal(autoGrid(buffer).bpm,120)
+  assert.equal(autoGrid(buffer).stable,false)
+})
 
 test('finds a steady grid with an offset over a sustained note',()=>{
   const sampleRate=8000

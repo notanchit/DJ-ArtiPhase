@@ -1,8 +1,10 @@
-import {demos,synth,beatGrid,nearestBeat,envelope,drawLane,waveform} from './audio'
+import {demos,synth,autoGrid,nearestBeat,envelope,drawLane,waveform} from './audio'
 import processorUrl from '@soundtouchjs/audio-worklet/processor?url'
 import {rack,sampler,reversed,scratchSlice} from './performance'
 import {recording,headphones} from './outputs'
-import {analyze,keyLabel,chooseTrack,transition} from './dj'
+import {analyze,keyLabel,chooseTrack,transition,trainingTracks} from './dj'
+import {party} from './party'
+import {midi} from './midi'
 const $=s=>document.querySelector(s)
 const all=s=>[...document.querySelectorAll(s)]
 const tracks=[...demos]
@@ -11,7 +13,7 @@ function prepare(track){
   track.duration=track.buffer.duration
   if(!track.mids)Object.assign(track,analyze(track.buffer,track.bpm,track.root))
 }
-const audio=new AudioContext()
+const audio=new AudioContext({sampleRate:48000})
 const master=audio.createGain()
 const output=master.connect(audio.createDynamicsCompressor())
 output.connect(audio.destination)
@@ -325,7 +327,7 @@ function makeDeck(side,index){
     quantize.disabled=find('.anchor').disabled=!track.bpm
     if(!track.bpm)quantize.setAttribute('aria-pressed','false')
     changeRate(1)
-    find('strong').title=track.file?'Estimated tempo':''
+    find('strong').title=track.stable===false?'Uncertain beat grid · Auto DJ will fade':track.file?'Estimated tempo':''
     waveform(find('canvas'),track.buffer,color)
   }
   play.onclick=()=>{cancel();source?stop():start()}
@@ -468,6 +470,10 @@ function library(){
     cols[0].textContent=String(i+1).padStart(2,'0')
     row.style.setProperty('--cover',track.color)
     row.querySelector('strong').textContent=track.title
+    if(track.vocals){
+      cols[1].querySelector('i').textContent='VOX'
+      cols[1].title='Demucs vocal activity map loaded'
+    }
     cols[2].textContent=track.artist
     cols[3].textContent=(track.file&&track.bpm?'~':'')+(track.bpm||'—')
     cols[4].textContent=keyLabel(track.key)
@@ -486,7 +492,7 @@ function library(){
 $('#search').oninput=library
 library()
 
-const auto=$('#auto'),advance=$('#advance'),pilot=$('#pilot')
+const auto=$('#auto'),advance=$('#advance'),preview=$('#preview'),pilot=$('#pilot')
 const lows=all('input[data-band="Low"]')
 let session,lastBlend,ratings=[]
 try{
@@ -538,27 +544,40 @@ function queueNext(){
     played.clear()
     played.add(from.track)
   }
-  const next=chooseTrack(from.track,from.bpm,pool.filter(t=>!played.has(t)))
+  const next=chooseTrack(from.track,from.bpm,pool.filter(t=>!played.has(t)),from.position(),from.rate)
   to.load(next)
   library()
   session.blending=false
   session.plan=transition(from.track,next,from.position(),from.rate)
   $('#next').textContent=`Up next on ${side?'A':'B'} · ${next.title}`
-  session.summary=`${next.bpm||'—'} BPM · ${keyLabel(next.key)} · Energy ${next.energy}`
-  advance.disabled=false
+  session.summary=`Local model · ${trainingTracks} tracks · ${next.bpm||'—'} BPM · ${keyLabel(next.key)} · Energy ${next.energy}`
+  if(from.track.vocals||next.vocals)session.summary+=' · Vocal map'
+  advance.disabled=preview.disabled=false
+}
+preview.onclick=()=>{
+  const from=decks[session.side]
+  const cue=session.plan.start-5*from.rate
+  if(cue>from.position()){
+    from.stop(cue)
+    from.start(false)
+  }
+  preview.disabled=true
 }
 advance.onclick=()=>{
   const {side}=session,from=decks[side]
   session.plan=transition(from.track,decks[1-side].track,from.position(),from.rate,true)
-  advance.disabled=true
+  advance.disabled=preview.disabled=true
 }
 function conduct(){
   const {side,plan}=session
   const from=decks[side],to=decks[1-side]
-  const description=plan.beats?`${plan.beats}-beat blend · bass swap`:'Short fade · no tempo stretch'
+  const description=plan.beats?`${plan.beats}-beat blend · bass swap`:
+    plan.crowded?'Quick fade · vocal overlap':
+    from.track.stable===false||to.track.stable===false?'Short fade · uncertain grid':'Short fade · no tempo stretch'
   if(!session.blending){
     const until=(plan.start-from.position())/from.rate
     if(from.playing&&until>0){
+      if(until<=5)preview.disabled=true
       const text=`${session.summary} · ${description} in ${clock(Math.ceil(until))}`
       if($('#plan').textContent!==text)$('#plan').textContent=text
       return
@@ -571,7 +590,7 @@ function conduct(){
     }
     session.blending=true
     session.begin=audio.currentTime+until
-    advance.disabled=true
+    advance.disabled=preview.disabled=true
     if(plan.beats)bass(1-side,18)
     to.changeRate(plan.rate)
     to.stop(plan.entry-until*plan.rate)
@@ -585,8 +604,13 @@ function conduct(){
     bass(side,18*swap)
     bass(1-side,18*(1-swap))
   }
-  $('#plan').textContent=`${description} · ${Math.round(progress*100)}%`
+  $('#plan').textContent=`${session.summary} · ${description} · ${Math.round(progress*100)}%`
   if(progress<1)return
+  if(session.duel){
+    from.stop(0)
+    takeOver()
+    return
+  }
   const features=t=>({title:t.title,bpm:t.bpm,key:keyLabel(t.key),energy:t.energy})
   lastBlend={from:features(from.track),to:features(to.track),fromRate:from.rate,...plan}
   $('#feedback strong').textContent=`Rate the blend: ${from.track.title} → ${to.track.title}`
@@ -625,25 +649,162 @@ function pick(index){
   files.click()
 }
 $('#import').onclick=()=>pick()
+async function vocalMap(digest,duration){
+  if(!digest||!['localhost','127.0.0.1','[::1]'].includes(location.hostname))return
+  try{
+    const response=await fetch('/phase-map/'+digest,{headers:{'X-Phase':'map'}})
+    if(response.status!==200||!response.headers.get('content-type')?.includes('application/json'))return
+    const values=await response.json()
+    if(Array.isArray(values)&&Math.abs(values.length-duration*2)<2&&
+      values.every(v=>Number.isInteger(v)&&v>=0&&v<=100))return values
+  }catch{
+    // Static builds and offline playback can still use midrange estimates.
+  }
+}
 files.onchange=async()=>{
   const selected=[...files.files],dest=targetDeck
   files.value=''
   $('#search').value=''
   for(const file of selected){
     try{
-      const buffer=await audio.decodeAudioData(await file.arrayBuffer())
-      const track={file:true,title:file.name.replace(/\.[^.]+$/,''),artist:'Local file',duration:buffer.duration,...beatGrid(buffer),color:'#7940bd',buffer}
+      const bytes=await file.arrayBuffer()
+      const digest=crypto.subtle?Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join(''):null
+      const existing=digest&&tracks.find(t=>t.digest===digest)
+      if(existing){
+        if(dest!==undefined&&!duel){takeOver();decks[dest].load(existing);library()}
+        status(`Already in library: ${existing.title}`)
+        continue
+      }
+      const buffer=await audio.decodeAudioData(bytes)
+      const track={file:true,digest,title:file.name.replace(/\.[^.]+$/,''),artist:'Local file',duration:buffer.duration,...autoGrid(buffer),color:'#7940bd',buffer}
       prepare(track)
+      track.vocals=await vocalMap(digest,buffer.duration)
       tracks.unshift(track)
-      if(dest!==undefined){takeOver();decks[dest].load(track)}
+      if(dest!==undefined&&!duel){takeOver();decks[dest].load(track)}
       library()
     }catch{status(`Could not decode ${file.name}. Try MP3 or WAV.`)}
   }
 }
 $('#keys').onclick=()=>$('#help').showModal()
+let duel,score=[0,0]
+const compete=$('#compete'),abort=$('#abort'),rules=$('#rules')
+const publish=party(audio,output,tracks,decks,(i,track)=>{
+  if(duel||decks[i].playing){status('End the battle or pause that deck first.');return false}
+  takeOver()
+  decks[i].load(track)
+  library()
+  return true
+},()=>({battle:duel?.id,round:duel?.round}),votes=>{score=votes;showScore()},status)
+midi(status)
+for(const tab of all('.studio button')){
+  tab.onclick=()=>{
+    const panel=$('#'+tab.getAttribute('aria-controls')),open=panel.hidden
+    for(const other of all('.studio button'))other.setAttribute('aria-expanded','false')
+    for(const section of all('.workshop'))section.hidden=true
+    tab.setAttribute('aria-expanded',String(open))
+    panel.hidden=!open
+  }
+}
+function resetPair(){
+  takeOver()
+  cancel()
+  decks.forEach(d=>d.load(d.track))
+  for(const slider of all('.knob input,.channel input')){
+    slider.value=slider.defaultValue
+    slider.oninput()
+  }
+  library()
+}
+$('#drill').onclick=()=>{
+  if(duel)return status('End the battle before practicing.')
+  if(!decks.every(d=>d.bpm))return status('Load two tracks with detected BPM.')
+  resetPair()
+  mix(500)
+  decks[1].stop(.13)
+  decks.forEach(d=>d.start(false))
+  $('#drill').textContent='Retry drill'
+}
+function coach(){
+  if($('#practice').hidden)return
+  const [a,b]=decks
+  let text='Start with two tracks. The drill resets both decks and offsets B.'
+  if(a.playing&&b.playing&&a.bpm&&b.bpm){
+    const delta=b.phase()-a.phase()
+    const ms=Math.round((delta-Math.round(delta))*60000/a.bpm)
+    const diff=b.bpm-a.bpm
+    if(Math.abs(diff)>.1)text=`${diff>0?'Slow down':'Speed up'} B by ${Math.abs(diff).toFixed(1)} BPM using Tempo.`
+    else if(Math.abs(ms)>20)text=`B is ${Math.abs(ms)} ms ${ms>0?'ahead':'behind'}. Nudge B with ${ms>0?'−':'+'}.`
+    else text=`Within ${Math.abs(ms)} ms on the beat grid. Try fading across to B.`
+  }
+  if($('#coach').textContent!==text)$('#coach').textContent=text
+}
+function showScore(){
+  if(!['vote','done'].includes(duel?.round))return
+  const result=score[0]===score[1]?'Tie':score[0]>score[1]?'DJ wins':'Auto DJ wins'
+  rules.textContent=`DJ ${score[0]} · Auto DJ ${score[1]} · ${duel.round==='vote'?'Spectators can vote now':score[0]+score[1]?result:'No votes cast'}`
+}
+function battleStage(round){
+  duel.round=round
+  const playing=round==='human'||round==='bot'
+  const titles={human:'Round 1 · Your mix',ready:'Round 1 complete',bot:'Round 2 · Auto DJ',vote:'Voting open',done:'Final score'}
+  $('#round').textContent=titles[round]
+  $('#live').textContent=titles[round]
+  abort.hidden=false
+  compete.hidden=playing
+  compete.textContent=round==='ready'?'Start bot round':round==='vote'?'Close voting':'Rematch'
+  $('.console').inert=round==='bot'
+  $('.library').inert=auto.disabled=$('#import').disabled=$('#blend').disabled=true
+  if(playing){
+    resetPair()
+    mix(0)
+    decks[0].start(false)
+    duel.start=audio.currentTime
+    rules.textContent=round==='human'?'Start B and blend out of A. Finish on deck B.':'Same tracks, same time limit. Watch the crossfader and bass controls.'
+  }else{
+    takeOver()
+    cancel()
+    decks.forEach(d=>d.stop(0))
+    if(round==='ready')rules.textContent='Let the bot mix the same two tracks, then open voting.'
+    showScore()
+  }
+  publish()
+}
+compete.onclick=()=>{
+  if(duel?.round==='ready')return battleStage('bot')
+  if(duel?.round==='vote')return battleStage('done')
+  if(decks[0].track===decks[1].track||decks.some(d=>d.track.duration<16))return status('Load two different tracks of at least 16 seconds.')
+  duel={id:crypto.randomUUID()}
+  score=[0,0]
+  battleStage('human')
+}
+abort.onclick=()=>{
+  takeOver()
+  cancel()
+  decks.forEach(d=>d.stop(0))
+  duel=null
+  abort.hidden=true
+  compete.hidden=$('.console').inert=$('.library').inert=auto.disabled=$('#import').disabled=$('#blend').disabled=false
+  compete.textContent='Start my round'
+  $('#round').textContent='You vs Auto DJ'
+  $('#live').textContent=''
+  rules.textContent='Two 16-second rounds. Start a party for spectator votes.'
+  publish()
+}
+setInterval(()=>{
+  coach()
+  if(!duel||!['human','bot'].includes(duel.round))return
+  const elapsed=audio.currentTime-duel.start
+  $('#live').textContent=`${$('#round').textContent} · ${Math.max(0,Math.ceil(16-elapsed))}s`
+  if(elapsed>=16)return battleStage(duel.round==='human'?'ready':'vote')
+  if(duel.round==='bot'&&elapsed>=5&&!duel.mixed){
+    duel.mixed=true
+    const plan=transition(decks[0].track,decks[1].track,decks[0].position(),1,true)
+    session={side:0,duel:true,plan,levels:[0,0],summary:'Battle',timer:setInterval(conduct,25)}
+  }
+},100)
 all('dialog').forEach(dialog=>dialog.querySelector('button').onclick=()=>dialog.close())
 document.onkeydown=e=>{
-  if($('dialog[open]')||e.target.matches('input')||e.ctrlKey||e.metaKey||e.altKey)return
+  if(duel?.round==='bot'||$('dialog[open]')||e.target.matches('input,select')||e.ctrlKey||e.metaKey||e.altKey)return
   const action={q:'.A .play',a:'.A .cue',p:'.B .play',l:'.B .cue',' ':'#blend'}[e.key.toLowerCase()]
   if(action){
     if(e.key===' '&&e.target.matches('button'))return

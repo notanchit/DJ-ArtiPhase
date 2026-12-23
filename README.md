@@ -25,6 +25,28 @@ Open the local URL shown in your terminal, import some audio, and load a track o
 
 Run tests with `node --test`.
 
+## Auto DJ training
+
+Choose **Auto DJ → Preview blend** to jump to five seconds before the planned handoff. **Mix now** instead replans at the current position. The embedded local model ranks tracks and cue points alongside tempo, key, energy and vocal overlap. It runs in the browser without a GPU.
+
+To refit it, place MP3s under `tracks/` and run `node engine/train.mjs` from the project root with FFmpeg on PATH. It deduplicates exact copies, compares naturally adjacent four-second windows against shuffled alternatives and holds out whole tracks for evaluation before fitting `src/continuity.json` on all eligible songs. Its reported accuracy measures that ordering task, **not listener preference**. It doesn't train Demucs or consume crowd votes. Rebuild or refresh the console to use the updated weights.
+
+## Local vocal analysis (optional, NVIDIA GPU)
+
+On Windows with `uv`, FFmpeg and a CUDA 12.6-compatible driver, run these PowerShell commands from the project root. This uses a separate environment and downloads PyTorch and the pretrained HTDemucs model. No music is uploaded.
+
+```powershell
+uv venv .venv --python 3.13
+uv pip install --torch-backend=cu126 -r engine/requirements.txt
+$songs = (Get-ChildItem tracks -File -Recurse -Filter '*.mp3').FullName
+.\.venv\Scripts\python.exe engine\separate.py --preview $songs[0]
+.\.venv\Scripts\python.exe engine\separate.py @songs
+```
+
+The preview only renders 12 seconds. The last command processes the full collection one track at a time, skipping already exported files by SHA-256. Each `stems/<hash>/` contains `source.txt`, four stereo FLACs (vocals, drums, bass, other) and, for full tracks, `vocals.json` with half-second vocal activity estimates. Keep the original MP3s: these files are additional outputs.
+
+After processing, reload the local console and import the **originals**. A **VOX** badge means the map matched the file. Auto DJ checks for competing vocals when choosing the outgoing bar and blend length. It still plays the original stereo mix, not the separate stems. Unprocessed tracks use a rough midrange estimate. The map lookup runs on the host via `npm run dev` or the party server, not static hosting.
+
 ## 🎉 Host a party
 
 On a **trusted private network**, run `npm run party` and open [http://127.0.0.1:4322](http://127.0.0.1:4322) on the host computer. Choose **Party → Start party**, then share the invite for your Wi-Fi address with friends on the same network. Guests can listen, request tracks, and vote in battles.

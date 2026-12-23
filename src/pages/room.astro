@@ -1,0 +1,104 @@
+---
+import '../style.css'
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <link rel="icon" href="data:,"/>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Phase · Listening room</title>
+</head>
+<body class="guest">
+  <main>
+    <h1>Phase</h1>
+    <section class="onair">
+      <small id="connection">Joining party…</small>
+      <h2 id="now">Waiting for the DJ</h2>
+      <button id="listen" disabled>Listen live</button>
+    </section>
+    <section id="ballot" class="library" hidden>
+      <h2 id="round"></h2><p id="score"></p>
+      <div><button disabled>Vote DJ</button><button disabled>Vote bot</button></div>
+    </section>
+    <section class="library"><h2>Request a track</h2>
+      <p id="receipt" role="status">Choose a song for the DJ to consider.</p>
+      <div id="songs"></div>
+    </section>
+  </main>
+  <script>
+    const $=s=>document.querySelector(s)
+    const invite=location.hash.slice(1)
+    const ws=new WebSocket(`/phase/${encodeURIComponent(invite)}`)
+    ws.binaryType='arraybuffer'
+    let audio,next=0,listening=false,count=0,battle,voted,songs='',votes=[0,0],round=''
+    const choices=document.querySelectorAll('#ballot button')
+    const send=msg=>{if(ws.readyState===1)ws.send(JSON.stringify(msg))}
+    function render(){
+      $('#connection').textContent=`Live · ${count} listening room guest${count===1?'':'s'}`
+      $('#listen').disabled=false
+      $('#ballot').hidden=!battle
+      $('#round').textContent=({human:'Round 1 · DJ',ready:'Bot on deck',bot:'Round 2 · Auto DJ',vote:'Who mixed it better?',done:'Final score'})[round]
+      $('#score').textContent=round==='vote'||round==='done'?`DJ ${votes[0]}  /  Bot ${votes[1]}${voted?' · Vote counted':''}`:'Voting opens after both rounds.'
+      choices.forEach((btn,i)=>{
+        btn.disabled=round!=='vote'||!!voted
+        btn.onclick=()=>send({type:'vote',choice:i})
+      })
+    }
+    $('#listen').onclick=async()=>{
+      audio??=new AudioContext()
+      listening=!listening
+      if(listening)await audio.resume()
+      else await audio.suspend()
+      next=0
+      send({type:'listen',enabled:listening})
+      $('#listen').textContent=listening?'Mute':'Listen live'
+    }
+    ws.onmessage=({data})=>{
+      if(typeof data!=='string'){
+        if(!listening)return
+        const pcm=new Int16Array(data),buffer=audio.createBuffer(2,960,48000)
+        for(let ch=0;ch<2;ch++){
+          const samples=buffer.getChannelData(ch)
+          for(let i=0;i<960;i++)samples[i]=pcm[i*2+ch]/32768
+        }
+        if(next<audio.currentTime)next=audio.currentTime+.12
+        if(next>audio.currentTime+.5)return
+        const source=audio.createBufferSource()
+        source.buffer=buffer
+        source.connect(audio.destination)
+        source.start(next)
+        next+=buffer.duration
+        return
+      }
+      const msg=JSON.parse(data)
+      if(msg.type==='counts'){count=msg.listeners;votes=msg.votes}
+      if(msg.type==='requested')$('#receipt').textContent='Sent to the DJ.'
+      if(msg.type==='voted')voted=true
+      if(msg.type==='set'){
+        if(msg.battle!==battle)voted=false
+        battle=msg.battle
+        round=msg.round
+        $('#now').textContent=msg.now||'Waiting for the DJ'
+        const key=JSON.stringify(msg.tracks)
+        if(key!==songs){
+          songs=key
+          $('#songs').replaceChildren(...msg.tracks.map((title,index)=>{
+            const button=document.createElement('button')
+            button.textContent=title
+            button.onclick=()=>send({type:'request',index})
+            return button
+          }))
+        }
+      }
+      render()
+    }
+    ws.onclose=()=>{
+      audio?.close()
+      $('#connection').textContent='Room unavailable'
+      $('#now').textContent='Ask the DJ for a new invite.'
+      document.querySelectorAll('button').forEach(btn=>btn.disabled=true)
+    }
+  </script>
+</body>
+</html>

@@ -42,8 +42,8 @@ export function synth(track) {
 }
 
 // Fit a constant beat interval and offset to the first minute of transients.
-export function beatGrid(buffer){
-  const data=buffer.getChannelData(0), hop=Math.round(buffer.sampleRate/200)
+export function beatGrid(buffer,start=0){
+  const data=buffer.getChannelData(0).subarray(start*buffer.sampleRate), hop=Math.round(buffer.sampleRate/200)
   const hz=buffer.sampleRate/hop
   const onset=new Float32Array(Math.min(60*hz,Math.floor(data.length/hop)))
   let previous=0,previousPeak=0,total=0,strongest=0
@@ -80,6 +80,20 @@ export function beatGrid(buffer){
     }
   }
   return {bpm,origin}
+}
+
+// Check the predicted beat positions against a second fit near the mix-out.
+// Keep the original grid available for manual use even if Auto DJ declines it.
+export function autoGrid(buffer){
+  const grid=beatGrid(buffer)
+  const start=Math.floor(Math.max(buffer.duration/2,buffer.duration-60))
+  if(!grid.bpm||start<8)return {...grid,stable:false}
+  const tail=beatGrid(buffer,start)
+  if(!tail.bpm)return {...grid,stable:false}
+  const beat=60/grid.bpm
+  const elapsed=start+tail.origin-grid.origin
+  const drift=Math.abs(elapsed-Math.round(elapsed/beat)*beat)
+  return {...grid,stable:Math.abs(tail.bpm-grid.bpm)<.2&&drift<=.04}
 }
 
 export function nearestBeat(track,t){

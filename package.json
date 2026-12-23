@@ -4,12 +4,19 @@
   "type": "module",
   "scripts": {
     "dev": "astro dev",
+    "party": "astro build && node --env-file-if-exists=.env server/start.js --lan",
     "build": "astro build",
     "preview": "astro preview"
   },
   "dependencies": {
     "@lucide/astro": "^1.0.0",
     "@soundtouchjs/audio-worklet": "^2.1.1",
-    "astro": "^7.5.3"
+    "astro": "^7.5.3",
+    "ws": "^8.23.4"
+  },
+  "optionalDependencies": {
+    "@discordjs/voice": "^0.19.2",
+    "discord.js": "^14.29.0",
+    "opusscript": "^0.1.1"
   }
 }

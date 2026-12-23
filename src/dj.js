@@ -1,3 +1,8 @@
+import {distance,predict,section} from './continuity.js'
+import model from './continuity.json' with {type:'json'}
+
+export const trainingTracks=model.tracks
+
 // Sample pitch-class energy across the song, then compare major/minor triads.
 function estimateKey(data,rate){
   const chroma=new Float64Array(12)
@@ -41,27 +46,35 @@ function estimateKey(data,rate){
 export function analyze(buffer,bpm,root){
   const data=buffer.getChannelData(0),rate=buffer.sampleRate
   // Half-second midrange levels flag busy overlaps, not individual vocal stems.
-  const mids=[]
+  const mids=[],sections=[]
   let power=0,low=0,high=0
   const slow=1-Math.exp(-2*Math.PI*250/rate),fast=1-Math.exp(-2*Math.PI*3200/rate)
   const step=Math.round(rate/2)
   for(let i=0;i<data.length;i+=step){
-    let mid=0
+    let mid=0,bass=0,treble=0,sum=0,peak=0
     const end=Math.min(data.length,i+step)
     for(let j=i;j<end;j++){
       const x=data[j]
       low+=slow*(x-low)
       high+=fast*(x-high)
-      power+=x*x
+      sum+=x*x
+      peak=Math.max(peak,Math.abs(x))
+      bass+=low*low
+      treble+=(x-high)**2
       mid+=(high-low)**2
     }
+    power+=sum
+    const level=Math.sqrt(sum/(end-i))
+    const db=x=>Math.max(-60,20*Math.log10(x))
+    sections.push([db(level),db(Math.sqrt(bass/(end-i)))-db(level),
+      db(Math.sqrt(mid/(end-i)))-db(level),db(Math.sqrt(treble/(end-i)))-db(level),db(peak)-db(level)])
     mids.push(Math.sqrt(mid/(end-i)))
   }
   const rms=Math.sqrt(power/data.length)
   const energy=Math.max(0,Math.min(100,Math.round(100+50*Math.log10(rms)+((bpm||120)-120)*.6)))
   // Demo sequences use a minor pattern and supply their tonic in Hz.
   const key=root?{root:Math.round(69+12*Math.log2(root/440))%12,minor:true}:estimateKey(data,rate)
-  return {key,energy,mids}
+  return {key,energy,mids,sections}
 }
 
 export function keyLabel(key){
@@ -74,34 +87,79 @@ function compatible(a,b){
   return [0,5,7].includes((major(a)-major(b)+12)%12)
 }
 
-export function chooseTrack(current,bpm,pool){
-  const cost=t=>{
-    const delta=Math.abs(bpm/t.bpm-1)
-    const tempo=delta<=.12?delta*100:25
-    return tempo+Math.abs(t.energy-current.energy)*.2-(compatible(current.key,t.key)?4:0)
+function canMatch(from,to,ratio){
+  return from.stable!==false&&to.stable!==false&&ratio>=.88&&ratio<=1.12
+}
+
+export function chooseTrack(current,bpm,pool,position=0,rate=1){
+  let best=null,bestCost=Infinity
+  for(const t of pool){
+    const ratio=bpm/t.bpm
+    const tempo=canMatch(current,t,ratio)?Math.abs(ratio-1)*100:25
+    const plan=transition(current,t,position,rate)
+    const cost=tempo+Math.abs(t.energy-current.energy)*.2-(compatible(current.key,t.key)?4:0)
+      -10*plan.continuity+(plan.crowded?4:0)
+    if(cost<bestCost){best=t;bestCost=cost}
   }
-  return pool.reduce((best,t)=>!best||cost(t)<cost(best)?t:best,null)
+  return best
 }
 
 function busy(track,at){
-  const levels=track.mids.slice(Math.floor(at*2),Math.floor(at*2)+6)
-  return levels.some(x=>x>.085)
+  const i=Math.floor(at*2)
+  return track.vocals?track.vocals[i]>=25:track.mids[i]>.085
+}
+
+function overlap(from,to,start,entry,seconds,rate,ratio){
+  let clashes=0
+  for(let t=0;t<seconds;t+=.125){
+    if(busy(from,start+t*rate)&&busy(to,entry+t*ratio))clashes++
+  }
+  return clashes
+}
+
+// Compare nearby exit/entry points. Silence and competing vocals override similarity.
+function windowFor(from,to,position,rate,now,start,entry,seconds,ratio,step){
+  const trained=from.sections&&to.sections
+  const mapped=from.vocals||to.vocals
+  let best,cost=Infinity
+  for(let i=0;i<=(now||(!trained&&!mapped)?0:3);i++){
+    const exit=start-i*step
+    if(exit<position)break
+    const a=trained&&section(from.sections,exit+seconds*rate/2-4)
+    for(let j=0;j<=(trained?2:0);j++){
+      const cue=entry+j*step*ratio/rate
+      if(j&&cue+seconds*ratio+4>to.duration)break
+      const b=trained&&section(to.sections,cue+seconds*ratio/2)
+      const continuity=trained?predict(distance(a,b),model):0
+      const clashes=overlap(from,to,exit,cue,seconds,rate,ratio)
+      const quiet=trained&&Math.min(a[0],b[0],to.sections[Math.floor(cue*2)]?.[0]??-60)<-40
+      const penalty=(quiet?2:0)+(clashes?1+clashes*.05:0)+.04*(i+j)-continuity
+      if(penalty<cost){
+        cost=penalty
+        best={start:exit,entry:cue,continuity,crowded:clashes>0}
+      }
+    }
+  }
+  return best
 }
 
 export function transition(from,to,position,rate,now=false){
   const ratio=rate*from.bpm/to.bpm
-  const matched=ratio>=.88&&ratio<=1.12
+  const matched=canMatch(from,to,ratio)
   const beat=60/from.bpm,origin=from.origin??0
   const entry=matched?(to.origin??0):0
   const atBar=t=>origin+Math.ceil((t-origin)/beat/4)*4*beat
   const bars=Math.floor((from.duration-origin+.01)/beat/4)
   const start=matched?(now?atBar(position+.05):origin+(bars-4)*4*beat):0
   if(matched&&start>=position&&start+beat*4<=from.duration+.01&&to.duration-entry>8*60/to.bpm){
-    const crowded=busy(from,start)&&busy(to,entry)
-    const beats=crowded||now||to.duration-entry<32*60/to.bpm?4:16
-    const count=Math.min(beats,Math.floor((from.duration-start+.01)/beat/4)*4)
-    return {start,entry,rate:ratio,beats:count,seconds:count*beat/rate,crowded}
+    const maxBeats=now||to.duration-entry<32*60/to.bpm?4:16
+    const span=beat*maxBeats/rate
+    const window=windowFor(from,to,position,rate,now,start,entry,span,ratio,4*beat)
+    const beats=window.crowded?4:maxBeats
+    return {...window,rate:ratio,beats,seconds:beats*beat/rate}
   }
-  const seconds=Math.min(3,(from.duration-position)/rate*.8,to.duration/3)
-  return {start:now?position:from.duration-seconds*rate,entry:0,rate:1,beats:0,seconds,crowded:false}
+  let seconds=Math.min(3,(from.duration-position)/rate*.8,to.duration/3)
+  const window=windowFor(from,to,position,rate,now,now?position:from.duration-seconds*rate,0,seconds,1,rate)
+  if(window.crowded)seconds=Math.min(.75,seconds)
+  return {...window,rate:1,beats:0,seconds}
 }

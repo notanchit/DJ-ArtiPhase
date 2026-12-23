@@ -42,3 +42,39 @@ test('unknown or distant tempo uses a fade within the remaining audio',()=>{
     assert.ok(plan.start>=63&&plan.start+plan.seconds<=track.duration)
   }
 })
+
+test('a suspect grid loses to a steady match and forces a fade in either direction',()=>{
+  const shifted={...track,stable:false}
+  const steady={...track,bpm:124,stable:true}
+  assert.equal(chooseTrack(track,120,[shifted,steady]),steady)
+  assert.equal(transition(shifted,track,0,1).beats,0)
+  assert.equal(transition(track,shifted,0,1,true).beats,0)
+})
+
+test('vocal maps move a clash earlier without moving a manual mix or using a past bar',()=>{
+  const from={...track,vocals:Array(129).fill(0)}
+  from.vocals[126]=70
+  const to={...track,vocals:Array(129).fill(60)}
+  assert.equal(transition(from,to,0,1).start,54.125)
+  assert.equal(transition(from,to,55,1).beats,4)
+  assert.equal(transition(from,to,55,1,true).start,56.125)
+  const unsure=transition({...from,stable:false},to,0,1)
+  assert.ok(unsure.start+unsure.seconds<=63)
+  assert.equal(unsure.seconds,3)
+  assert.equal(unsure.beats,0)
+  assert.equal(transition({...from,stable:false,vocals:to.vocals},to,0,1).seconds,.75)
+  to.vocals.fill(0)
+  assert.equal(transition(from,to,0,1).start,56.125)
+})
+
+test('learned continuity breaks tempo ties and bypasses a silent intro',()=>{
+  const frames=db=>Array.from({length:129},()=>[db,-3,-6,-10,9])
+  const source={...track,sections:frames(-14)}
+  const quiet={...track,sections:frames(-35)}
+  const close={...track,sections:frames(-15)}
+  assert.equal(chooseTrack(source,120,[quiet,close]),close)
+  const intro={...track,sections:[...frames(-60).slice(0,8),...close.sections]}
+  const plan=transition(source,intro,0,1)
+  assert.equal(plan.entry,4.125)
+  assert.ok(plan.continuity>transition(source,quiet,0,1).continuity)
+})

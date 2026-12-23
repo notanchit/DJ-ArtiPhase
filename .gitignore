@@ -6,3 +6,6 @@ dist/
 !.env.example
 *.pem
 *.key
+/.venv/
+/tracks/
+/stems/

@@ -1,6 +1,7 @@
 ---
 import { Plus, Keyboard, Volume2, Play, Pause, FolderOpen, Search, Blend, SlidersHorizontal, Library, Repeat2, X, Disc3, Headphones, Bot, SkipForward, Download, ThumbsUp, ThumbsDown } from '@lucide/astro';
 import '../style.css';
+import { GraduationCap, Swords, Radio, Cable } from '@lucide/astro';
 const sides = ['A','B'];
 ---
 <!doctype html>
@@ -25,8 +26,34 @@ const sides = ['A','B'];
   <input id="files" type="file" accept="audio/*" multiple hidden/>
 </div></header>
 <main>
+  <nav class="studio" aria-label="DJ tools">
+    <button aria-controls="practice" aria-expanded="false"><GraduationCap size={17}/>Practice</button>
+    <button aria-controls="battle" aria-expanded="false"><Swords size={16}/>Battle</button>
+    <button aria-controls="party" aria-expanded="false"><Radio size={17}/>Party<span id="audience"></span></button>
+    <button aria-controls="midi" aria-expanded="false"><Cable size={16}/>MIDI</button>
+    <small id="live"></small>
+  </nav>
+  <section id="practice" class="workshop" hidden>
+    <div><strong>Beatmatching practice</strong><small id="coach"></small></div>
+    <button id="drill">Start drill</button>
+  </section>
+  <section id="battle" class="workshop" hidden>
+    <div><strong id="round">You vs Auto DJ</strong><small id="rules">Two 16-second rounds with the same decks. Start a party first for spectator votes.</small></div>
+    <button id="abort" hidden>End battle</button><button id="compete" class="dark">Start my round</button>
+  </section>
+  <section id="party" class="workshop" hidden>
+    <div><strong>Party room</strong><small id="room-info">Share the master mix and library titles with invited listeners. Only share music you have permission to stream.</small></div>
+    <select id="invite" aria-label="Room invite link" hidden></select><button id="copy" hidden>Copy link</button>
+    <button id="discord" hidden>Join Discord</button><button class="dark" id="host">Start party</button>
+    <div id="requests" hidden></div>
+  </section>
+  <section id="midi" class="workshop" hidden>
+    <div><strong>MIDI learn</strong><small id="midi-info">Connect a controller, then map its buttons and faders to the console.</small></div>
+    <button id="connect">Connect MIDI</button><button id="learn" hidden>Map control</button><button id="unmap" hidden>Clear maps</button>
+  </section>
   <section id="pilot" hidden aria-label="Auto DJ">
     <Bot size={22}/><div><strong id="next"></strong><small id="plan"></small></div>
+    <button id="preview" title="Jump to five seconds before the planned transition"><Play size={14}/>Preview blend</button>
     <button id="advance"><SkipForward size={15}/>Mix now</button>
   </section>
   <section class="scope" aria-label="Beat alignment">
