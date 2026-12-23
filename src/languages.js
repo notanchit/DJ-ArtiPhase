@@ -16,5 +16,5 @@ export function languageOf(name){
 }
 
 export function eligible(track,selected){
-  return track.duration>=8&&(!selected.length||selected.includes(track.language))
+  return track.duration>=8&&(!selected.length||selected.includes(track.language||'Instrumental'))
 }

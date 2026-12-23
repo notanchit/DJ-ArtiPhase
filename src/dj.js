@@ -154,7 +154,7 @@ export function chooseMix(current,bpm,pool,position=0,rate=1,remix=false,now=fal
 }
 
 // Look ahead only among competitive handoffs. A good follow-up can't rescue a bad first mix.
-export function planSet(history,pool,position,rate,remix,ratings=[]){
+export function planSet(history,pool,position,rate,remix,ratings=[],shuffle=false){
   const current=history.at(-1),bpm=current.bpm*rate
   const recent=history.slice(-3)
   const trend=(current.energy-recent[0].energy)/Math.max(1,recent.length-1)
@@ -168,9 +168,18 @@ export function planSet(history,pool,position,rate,remix,ratings=[]){
     c.cost+=Math.abs(c.track.energy-target)*.18
   }
   choices.sort((a,b)=>a.cost-b.cost)
-  const limit=choices[0].cost+4
+  let shortlist=choices
+  if(shuffle){
+    const close=choices.filter(c=>c.cost<=choices[0].cost+6&&c.track.language!==current.language)
+    const groups=[...new Set(close.map(c=>c.track.language))]
+    if(groups.length){
+      const pick=groups[Math.floor(Math.random()*groups.length)]
+      shortlist=close.filter(c=>c.track.language===pick)
+    }
+  }
+  const limit=shortlist[0].cost+4
   let best,score=Infinity
-  for(const c of choices.slice(0,4)){
+  for(const c of shortlist.slice(0,4)){
     if(c.cost>limit)break
     const {track,plan,match}=c
     const after=plan.entry+plan.seconds*plan.rate

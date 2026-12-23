@@ -27,6 +27,8 @@ Run tests with `node --test`.
 
 ## Auto DJ training
 
+Open **Languages** before starting Auto DJ. Check one or more tags, or select **Indian mix** and add Spanish or English. **Shuffle languages** favors a different tag when the musical fit is close. **All tracks** clears restrictions. Qawwali is included as a style. Tags are suggestions based on filenames or named folders such as `tracks/Punjabi/`, not speech recognition. Correct them in the library dropdown. Corrections and preferences stay in this browser. Manual decks and battles remain unrestricted.
+
 **Remix** builds an eight-beat break during the song. It samples the incoming instrumental stem when available, otherwise the full mix, adds programmed drums and rhythmic cuts, then drops into an energetic section at the incoming song’s own tempo. This is live sequencing, not a newly trained generative model. When tempo or usable audio is missing it falls back to the regular transition. Choose **Smooth** before starting for classic end-of-song blends. Battles follow the selected style.
 
 To choose the exact pair, load A and B, pause B, and press **Remix A → B**. This performs one handoff and leaves B playing. **Take over** cancels the routine.

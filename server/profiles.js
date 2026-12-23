@@ -2,7 +2,8 @@ import {readFile,readdir,realpath} from 'node:fs/promises'
 import {createReadStream} from 'node:fs'
 import {createHash} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
-import {join} from 'node:path'
+import {basename,join} from 'node:path'
+import {languages} from '../src/languages.js'
 import {pipeline} from 'node:stream/promises'
 
 const folder=fileURLToPath(new URL('../tracks',import.meta.url))
@@ -22,13 +23,14 @@ async function scan(){
       const hash=createHash('sha256')
       await pipeline(createReadStream(path),hash)
       const digest=hash.digest('hex')
-      if(!found.has(digest))found.set(digest,{name:entry.name,path})
+      const language=languages.find(l=>l.toLowerCase()===basename(entry.parentPath).toLowerCase())
+      if(!found.has(digest))found.set(digest,{name:entry.name,path,language})
     }catch(error){
       if(!['ENOENT','EACCES','EBUSY','EPERM'].includes(error.code))throw error
     }
   }
   files=found
-  return Array.from(files,([digest,{name}])=>({digest,name})).sort((a,b)=>a.name.localeCompare(b.name))
+  return Array.from(files,([digest,{name,language}])=>({digest,name,language})).sort((a,b)=>a.name.localeCompare(b.name))
 }
 
 // Only the host can enumerate tracks or read by digest. Guests get the live mix only.

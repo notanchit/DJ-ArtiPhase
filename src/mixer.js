@@ -6,6 +6,7 @@ import {analyze,keyLabel,chooseMix,planSet,transition,trainingTracks} from './dj
 import {party} from './party'
 import {perform,remixPlan,loopSwitch} from './remix'
 import {midi} from './midi'
+import {languages,indian,languageOf,eligible} from './languages'
 const $=s=>document.querySelector(s)
 const all=s=>[...document.querySelectorAll(s)]
 const tracks=[...demos]
@@ -479,11 +480,42 @@ blend.onclick=()=>{
     if(fraction===1){cancel();decks[from].stop(0)}
   },25)
 }
+const options=$('#language-options'),shuffle=$('#shuffle-languages')
+const checks=all('#language-options input[value]')
+const languageButton=$('[aria-controls="languages"]')
+let selected=[],tags={}
+try{
+  const prefs=JSON.parse(localStorage.getItem('phase.languages'))
+  selected=languages.filter(l=>prefs?.selected?.includes(l))
+  shuffle.checked=!!prefs?.shuffle
+  tags=prefs?.tags??{}
+}catch{}
+function showLanguages(){
+  for(const box of checks)box.checked=selected.includes(box.value)
+  const label=selected.length===indian.length&&indian.every(l=>selected.includes(l))?'Indian mix':
+    selected.length>2?`${selected.length} selected`:selected.join(' + ')||'All'
+  languageButton.textContent=`Languages: ${label}`
+  const count=tracks.filter(t=>t.file&&eligible(t,selected)).length
+  $('#language-count').textContent=options.disabled?'Take over to change preferences.':`${count} matching local tracks${count<2?' · Auto DJ needs at least two.':''}`
+}
+function saveLanguages(){
+  showLanguages()
+  try{localStorage.setItem('phase.languages',JSON.stringify({selected,shuffle:shuffle.checked,tags}))}
+  catch{status('Language preferences apply to this tab only.')}
+}
+options.onchange=()=>{selected=checks.filter(c=>c.checked).map(c=>c.value);saveLanguages()}
+$('#all-languages').onclick=()=>{selected=[];saveLanguages()}
+$('#indian').onclick=()=>{
+  const rest=selected.filter(l=>!indian.includes(l))
+  selected=indian.every(l=>selected.includes(l))?rest:[...rest,...indian]
+  saveLanguages()
+}
 function library(){
+  showLanguages()
   const list=$('#list')
   list.replaceChildren()
   tracks.forEach((track,i)=>{
-    if(!`${track.title} ${track.artist}`.toLowerCase().includes($('#search').value.toLowerCase().trim()))return
+    if(!`${track.title} ${track.artist} ${track.language||''}`.toLowerCase().includes($('#search').value.toLowerCase().trim()))return
     const row=$('#track').content.firstElementChild.cloneNode(true)
     const cols=row.children
     cols[0].textContent=String(i+1).padStart(2,'0')
@@ -493,7 +525,15 @@ function library(){
       cols[1].querySelector('i').textContent='VOX'
       cols[1].title='Demucs vocal activity map loaded'
     }
-    cols[2].textContent=track.artist
+    const tag=cols[2].querySelector('select')
+    tag.value=track.language||'Instrumental'
+    tag.disabled=!track.file||options.disabled
+    tag.setAttribute('aria-label',`Language or style for ${track.title}`)
+    tag.onchange=()=>{
+      track.language=tag.value
+      if(track.digest)tags[track.digest]=tag.value
+      saveLanguages()
+    }
     cols[3].textContent=(track.file&&track.bpm?'~':'')+(track.bpm||'—')
     cols[4].textContent=keyLabel(track.key)
     cols[5].textContent=track.energy
@@ -561,7 +601,8 @@ function takeOver(){
   }
   if(session.blending){bass(0,0);bass(1,0)}
   session=null
-  pair.disabled=style.disabled=!!duel
+  pair.disabled=style.disabled=options.disabled=!!duel
+  library()
   auto.setAttribute('aria-pressed','false')
   auto.querySelector('span').textContent='Auto DJ'
   pilot.hidden=true
@@ -599,7 +640,7 @@ async function queueNext(){
   // Keep a recent-history window instead of forcing the last unrelated song.
   if(played.size>Math.min(20,pool.length-1))played.delete(played.values().next().value)
   const candidates=pool.filter(t=>!played.has(t))
-  const choice=!session.pair&&planSet([...played],candidates,from.position(),from.rate,style.value==='remix',ratings)
+  const choice=!session.pair&&planSet([...played],candidates,from.position(),from.rate,style.value==='remix',ratings,shuffle.checked)
   const next=choice?choice.track:to.track
   session.plan=null
   preview.disabled=advance.disabled=true
@@ -630,6 +671,7 @@ async function queueNext(){
   session.summary=`Local model · ${trainingTracks} tracks · ${next.bpm||'—'} BPM · ${keyLabel(next.key)} · Energy ${next.energy}`
   if(from.track.vocals||next.vocals)session.summary+=' · Vocal map'
   if(choice)session.summary+=` · ${candidates.length} compared`
+  if(next.language)session.summary+=` · ${next.language}`
   advance.disabled=preview.disabled=!!session.pair
 }
 preview.onclick=()=>{
@@ -743,11 +785,11 @@ auto.onclick=()=>startSet(false)
 async function startSet(single){
   if(session)return takeOver()
   const local=tracks.some(t=>t.file)
-  const pool=single?decks.map(d=>d.track):tracks.filter(t=>!!t.file===local&&t.duration>=8)
+  const pool=single?decks.map(d=>d.track):tracks.filter(t=>!!t.file===local&&eligible(t,selected))
   if(single&&(pool[0]===pool[1]||pool.some(t=>t.duration<16)||decks[1].playing)){
     return status('Load two different songs of at least 16 seconds and pause B.')
   }
-  if(pool.length<2)return status('Auto DJ needs two tracks at least 8 seconds long.')
+  if(pool.length<2)return status('Auto DJ needs two matching tracks. Add a language or correct the library tags.')
   if(decks.every(d=>d.playing))return status('Pause one deck to give Auto DJ room to mix.')
   const side=!single&&(decks[1].playing||(!decks[0].playing&&cross.valueAsNumber>500))?1:0,from=decks[side]
   if(from.playing&&(!pool.includes(from.track)||from.looping)){
@@ -756,10 +798,11 @@ async function startSet(single){
   cancel()
   armSync()
   const run=session={side,pair:single,pool,played:new Set(),levels:lows.map(k=>k.valueAsNumber)}
-  pair.disabled=style.disabled=true
+  pair.disabled=style.disabled=options.disabled=true
   if(!from.playing&&(!pool.includes(from.track)||from.looping)){
     audio.resume()
-    if(!await from.load(pool[0],()=>session===run)){
+    const first=shuffle.checked?pool[Math.floor(Math.random()*pool.length)]:pool[0]
+    if(!await from.load(first,()=>session===run)){
       if(session===run)takeOver()
       return
     }
@@ -834,10 +877,11 @@ async function addTrack(file,cache,keepBuffer=false){
   const duplicate=find()
   if(duplicate)return duplicate
   const track={file,digest,title:file.name.replace(/\.[^.]+$/,''),artist:'Local file',color:'#7940bd',...stats,vocals}
+  track.language=tags[digest]||file.language||languageOf(track.title)
   if(keepBuffer)track.buffer=buffer
   if(file.digest)tracks.splice(tracks.findLastIndex(t=>t.file)+1,0,track)
   else tracks.unshift(track)
-  if(!session?.pair&&session?.pool?.[0].file&&track.duration>=8)session.pool.push(track)
+  if(!session?.pair&&session?.pool?.[0].file&&eligible(track,selected))session.pool.push(track)
   return track
 }
 files.onchange=async()=>{
@@ -883,7 +927,7 @@ async function scanFolder(){
         }
         if(loaded===2&&!duel)pair.disabled=false
         if(loaded===20&&!duel)auto.disabled=false
-        if(loaded<=2||loaded%5===0)library()
+        if(loaded<=2||loaded%20===0)library()
       }catch{skipped++}
     }
     library()
@@ -997,7 +1041,8 @@ abort.onclick=()=>{
   cancel()
   decks.forEach(d=>d.stop(0))
   duel=null
-  pair.disabled=style.disabled=false
+  pair.disabled=style.disabled=options.disabled=false
+  library()
   abort.hidden=true
   compete.hidden=$('.console').inert=$('.library').inert=auto.disabled=$('#import').disabled=$('#blend').disabled=false
   compete.textContent='Start my round'
