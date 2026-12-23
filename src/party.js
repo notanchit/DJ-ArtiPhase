@@ -29,8 +29,8 @@ export function party(audio,output,tracks,decks,load,round,counts,status){
       for(const [i,label] of ['Load A','Load B','Dismiss'].entries()){
         const btn=document.createElement('button')
         btn.textContent=label
-        btn.onclick=()=>{
-          if(i<2&&!load(i,track))return
+        btn.onclick=async()=>{
+          if(i<2&&!await load(i,track))return
           requests.delete(track)
           drawRequests()
         }

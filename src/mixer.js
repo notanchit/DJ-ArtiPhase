@@ -306,7 +306,19 @@ function makeDeck(side,index){
     armSync()
     changeRate(1+pitch.valueAsNumber/100)
   }
-  function load(next){
+  let loadId=0
+  async function load(next,valid=()=>true){
+    const id=++loadId
+    if(next.file&&!next.buffer){
+      let buffer
+      try{buffer=await decode(next.file)}
+      catch{
+        if(id===loadId&&valid())status(`Could not load ${next.title}. Refresh to rescan tracks.`)
+        return false
+      }
+      if(id!==loadId||!valid())return false
+      next.buffer=buffer
+    }
     cancel()
     armSync()
     region=null
@@ -316,6 +328,11 @@ function makeDeck(side,index){
     repeat=erasing=false
     mode=0
     stop(0)
+    if(track?.file&&track!==next&&decks[1-index].track!==track){
+      delete track.buffer
+      delete track.reversed
+      delete track.peaks
+    }
     track=next
     last=-1
     prepare(track)
@@ -329,6 +346,7 @@ function makeDeck(side,index){
     changeRate(1)
     find('strong').title=track.stable===false?'Uncertain beat grid · Auto DJ will fade':track.file?'Estimated tempo':''
     waveform(find('canvas'),track.buffer,color)
+    return true
   }
   play.onclick=()=>{cancel();source?stop():start()}
   find('.cue').onclick=()=>{cancel();region=null;backward=false;reverse.setAttribute('aria-pressed','false');stop(0);renderPads()}
@@ -482,7 +500,7 @@ function library(){
     row.querySelectorAll('button').forEach((btn,j)=>{
       btn.classList.toggle('selected',decks[j].track===track)
       btn.setAttribute('aria-label',`Load ${track.title} onto deck ${btn.textContent}`)
-      btn.onclick=()=>{takeOver();decks[j].load(track);library()}
+      btn.onclick=async()=>{takeOver();await decks[j].load(track,()=>!session&&!duel);library()}
     })
     list.append(row)
   })
@@ -536,7 +554,8 @@ for(const event of ['click','input','pointerdown']){
     if(e.target.closest('button:not(.monitor),input,.disc'))takeOver()
   },true)
 }
-function queueNext(){
+async function queueNext(){
+  const run=session
   const {side,pool,played}=session
   const from=decks[side],to=decks[1-side]
   played.add(from.track)
@@ -545,7 +564,15 @@ function queueNext(){
     played.add(from.track)
   }
   const next=chooseTrack(from.track,from.bpm,pool.filter(t=>!played.has(t)),from.position(),from.rate)
-  to.load(next)
+  session.plan=null
+  preview.disabled=advance.disabled=true
+  $('#next').textContent=`Loading ${next.title}`
+  $('#plan').textContent=''
+  if(!await to.load(next,()=>session===run)){
+    if(session===run)takeOver()
+    return
+  }
+  if(session!==run)return
   library()
   session.blending=false
   session.plan=transition(from.track,next,from.position(),from.rate)
@@ -570,6 +597,7 @@ advance.onclick=()=>{
 }
 function conduct(){
   const {side,plan}=session
+  if(!plan)return
   const from=decks[side],to=decks[1-side]
   const description=plan.beats?`${plan.beats}-beat blend · bass swap`:
     plan.crowded?'Quick fade · vocal overlap':
@@ -620,7 +648,7 @@ function conduct(){
   session.side=1-side
   queueNext()
 }
-auto.onclick=()=>{
+auto.onclick=async()=>{
   if(session)return takeOver()
   const local=tracks.some(t=>t.file)
   const pool=tracks.filter(t=>!!t.file===local&&t.duration>=8)
@@ -632,11 +660,18 @@ auto.onclick=()=>{
   }
   cancel()
   armSync()
-  if(!from.playing&&(!pool.includes(from.track)||from.looping))from.load(pool[0])
+  const run=session={side,pool,played:new Set(),levels:lows.map(k=>k.valueAsNumber)}
+  if(!from.playing&&(!pool.includes(from.track)||from.looping)){
+    audio.resume()
+    if(!await from.load(pool[0],()=>session===run)){
+      if(session===run)takeOver()
+      return
+    }
+    if(session!==run)return
+  }
   if(from.position()>=from.track.duration-.5)from.stop(0)
   mix(side*1000)
   from.start(false)
-  session={side,pool,played:new Set(),levels:lows.map(k=>k.valueAsNumber)}
   auto.setAttribute('aria-pressed','true')
   auto.querySelector('span').textContent='Take over'
   pilot.hidden=false
@@ -661,37 +696,107 @@ async function vocalMap(digest,duration){
     // Static builds and offline playback can still use midrange estimates.
   }
 }
+async function hash(bytes){
+  if(!crypto.subtle)return null
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('')
+}
+async function folderRequest(suffix=''){
+  const res=await fetch('/phase-tracks'+suffix,{headers:{'X-Phase':'tracks'}})
+  if(!res.ok)throw Error('Track unavailable')
+  return res
+}
+async function decode(file){
+  if(!file.digest)return audio.decodeAudioData(await file.arrayBuffer())
+  const bytes=await (await folderRequest('/'+file.digest)).arrayBuffer()
+  if(await hash(bytes)!==file.digest)throw Error('File changed')
+  return audio.decodeAudioData(bytes)
+}
+// Cache only analysis data. Decoded PCM and reverse buffers belong to loaded decks.
+async function addTrack(file,cache,keepBuffer=false){
+  const bytes=file.digest?null:await file.arrayBuffer()
+  const digest=file.digest||await hash(bytes)
+  const find=()=>digest&&tracks.find(t=>t.digest===digest)
+  const existing=find()
+  if(existing)return existing
+  const key='/phase-analysis/'+digest
+  let stats,buffer
+  if(cache){
+    const saved=await cache.match(key).catch(()=>null)
+    if(saved)stats=await saved.json()
+  }
+  if(!stats){
+    buffer=bytes?await audio.decodeAudioData(bytes):await decode(file)
+    const grid=autoGrid(buffer)
+    stats={duration:buffer.duration,...grid,...analyze(buffer,grid.bpm)}
+    if(cache)await cache.put(key,Response.json(stats)).catch(()=>{})
+  }
+  const vocals=await vocalMap(digest,stats.duration)
+  const duplicate=find()
+  if(duplicate)return duplicate
+  const track={file,digest,title:file.name.replace(/\.[^.]+$/,''),artist:'Local file',color:'#7940bd',...stats,vocals}
+  if(keepBuffer)track.buffer=buffer
+  if(file.digest)tracks.splice(tracks.findLastIndex(t=>t.file)+1,0,track)
+  else tracks.unshift(track)
+  if(session?.pool?.[0].file&&track.duration>=8)session.pool.push(track)
+  return track
+}
 files.onchange=async()=>{
   const selected=[...files.files],dest=targetDeck
   files.value=''
   $('#search').value=''
   for(const file of selected){
     try{
-      const bytes=await file.arrayBuffer()
-      const digest=crypto.subtle?Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join(''):null
-      const existing=digest&&tracks.find(t=>t.digest===digest)
-      if(existing){
-        if(dest!==undefined&&!duel){takeOver();decks[dest].load(existing);library()}
-        status(`Already in library: ${existing.title}`)
-        continue
+      const track=await addTrack(file,null,dest!==undefined)
+      if(dest!==undefined&&!duel){
+        takeOver()
+        await decks[dest].load(track,()=>!session&&!duel)
       }
-      const buffer=await audio.decodeAudioData(bytes)
-      const track={file:true,digest,title:file.name.replace(/\.[^.]+$/,''),artist:'Local file',duration:buffer.duration,...autoGrid(buffer),color:'#7940bd',buffer}
-      prepare(track)
-      track.vocals=await vocalMap(digest,buffer.duration)
-      tracks.unshift(track)
-      if(dest!==undefined&&!duel){takeOver();decks[dest].load(track)}
       library()
     }catch{status(`Could not decode ${file.name}. Try MP3 or WAV.`)}
   }
 }
+async function scanFolder(){
+  if(!['localhost','127.0.0.1','[::1]'].includes(location.hostname))return
+  const progress=$('#scan')
+  progress.textContent='Checking tracks folder…'
+  auto.disabled=true
+  let skipped=0,loaded=0
+  try{
+    const res=await folderRequest()
+    if(!res.headers.get('content-type')?.includes('application/json')){
+      progress.textContent=''
+      return
+    }
+    const entries=await res.json()
+    const cache=await window.caches?.open('phase-analysis-v1').catch(()=>null)
+    for(const [i,file] of entries.entries()){
+      progress.textContent=`Scanning ${i+1}/${entries.length}`
+      try{
+        const index=loaded,deck=decks[index]
+        const idle=()=>deck&&!session&&!duel&&!deck.playing&&deck.track===demos[index]
+        const track=await addTrack(file,cache,idle())
+        if(idle())await deck.load(track,idle)
+        else if(!decks.some(d=>d.track===track))delete track.buffer
+        loaded++
+        if(loaded===2&&decks.every(d=>d.track.file)){
+          tracks.splice(tracks.indexOf(demos[0]),demos.length)
+        }
+        if(loaded===2&&!duel)auto.disabled=false
+        if(loaded<=2||loaded%5===0)library()
+      }catch{skipped++}
+    }
+    library()
+    progress.textContent=skipped?`${skipped} skipped`:''
+  }catch{progress.textContent='Folder unavailable · use Import tracks'}
+  finally{if(!duel)auto.disabled=false}
+}
 $('#keys').onclick=()=>$('#help').showModal()
 let duel,score=[0,0]
 const compete=$('#compete'),abort=$('#abort'),rules=$('#rules')
-const publish=party(audio,output,tracks,decks,(i,track)=>{
+const publish=party(audio,output,tracks,decks,async(i,track)=>{
   if(duel||decks[i].playing){status('End the battle or pause that deck first.');return false}
   takeOver()
-  decks[i].load(track)
+  if(!await decks[i].load(track,()=>!duel&&!session&&!decks[i].playing))return false
   library()
   return true
 },()=>({battle:duel?.id,round:duel?.round}),votes=>{score=votes;showScore()},status)
@@ -822,3 +927,4 @@ function frame(){
   requestAnimationFrame(frame)
 }
 frame()
+scanFolder()

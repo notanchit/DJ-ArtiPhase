@@ -21,7 +21,7 @@ npm ci
 npm run dev
 ```
 
-Open the local URL shown in your terminal, import some audio, and load a track onto each deck. Demo tracks are available too. Hit **Shortcuts** in the console for the full keyboard cheat sheet.
+Open the local URL shown in your terminal. Phase scans the project’s `tracks/` folder (including subfolders) on the host PC and cues the first two songs without playing them. Add or remove files and refresh to rescan. Exact copies count once. The first scan analyzes each song; later loads reuse cached analysis. An empty folder falls back to demos. You can still use **Import tracks** for other files.
 
 Run tests with `node --test`.
 

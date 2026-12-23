@@ -198,6 +198,8 @@ kbd{float:right;font-weight:bold}
 }
 #auto{background:#192231;color:white;border-color:#192231;box-shadow:none}
 #auto[aria-pressed=true]{background:var(--blue);border-color:var(--blue)}
+#auto:disabled{opacity:.6;cursor:default}
+#scan:empty{display:none}
 #pilot,#feedback{display:flex;align-items:center;gap:12px;border:1px solid var(--line);padding:10px 16px;border-radius:11px;background:#f8f8f6}
 #pilot{margin:12px 0 -5px}
 #pilot>svg{color:var(--blue);flex:none}
