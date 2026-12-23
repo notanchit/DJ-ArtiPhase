@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {analyze,keyLabel,chooseTrack,transition} from '../src/dj.js'
+import {analyze,keyLabel,chooseTrack,chooseMix,transition} from '../src/dj.js'
 
 const track={bpm:120,origin:.125,duration:64.125,energy:60,mids:[],key:{root:0,minor:false}}
 
@@ -21,6 +21,29 @@ test('compatible keys break close ties without forcing a large tempo change',()=
   const relative={...track,bpm:122,key:{root:9,minor:true}}
   const pool=[{...track,bpm:165},{...track,key:{root:1,minor:false}},relative]
   assert.equal(chooseTrack(track,120,pool),relative)
+})
+
+test('score the actual drop, not the intro, and avoid a clashing remix',()=>{
+  const notes=n=>Array.from({length:12},(_,i)=>i===n?100:0)
+  const source={...track,sections:Array(129).fill([-14,-4,-6,-10,9]),pitches:Array(65).fill(notes(0))}
+  const clash={...source,pitches:[notes(0),notes(0),...Array(63).fill(notes(1))]}
+  const match={...source,pitches:[notes(1),notes(1),...Array(63).fill(notes(0))]}
+  const choice=chooseMix(source,120,[clash,match],0,1,true)
+  assert.equal(choice.track,match)
+  assert.equal(choice.plan.remix,true)
+  assert.ok(choice.plan.entry>=2)
+  assert.ok(!chooseMix(source,120,[clash],0,1,true).plan.remix)
+  assert.ok(!chooseMix(source,120,[{...match,bpm:131}],0,1,true).plan.remix)
+  assert.ok(!chooseMix(source,120,[{...match,stable:false}],0,1,true).plan.remix)
+})
+
+test('uncertain grids still prefer nearby tempos and avoid sudden level jumps',()=>{
+  const source={...track,stable:false,sections:Array(129).fill([-14,-4,-6,-10,9])}
+  const close={...source,bpm:122}
+  const loud={...source,sections:Array(129).fill([-4,-4,-6,-10,9])}
+  const choice=chooseMix(source,120,[{...source,bpm:166},loud,close],0,1,true)
+  assert.equal(choice.track,close)
+  assert.equal(choice.plan.beats,0)
 })
 
 test('plans a grid-aligned overlap and shortens it for busy midranges',()=>{

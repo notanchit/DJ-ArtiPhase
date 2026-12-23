@@ -1,7 +1,7 @@
 // Self-supervised task: distinguish adjacent four-second windows from shuffled ones.
 import {createHash} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
-import {mkdirSync,readFileSync,readdirSync,writeFileSync} from 'node:fs'
+import {existsSync,mkdirSync,readFileSync,readdirSync,writeFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {analyze} from '../src/dj.js'
 import {autoGrid} from '../src/audio.js'
@@ -10,21 +10,27 @@ import {distance,predict,section} from '../src/continuity.js'
 const files=new Map()
 for(const name of readdirSync('tracks',{recursive:true}).filter(n=>/\.(mp3|webm|wav|flac|m4a|aac|ogg|opus)$/i.test(n))){
   const path=resolve('tracks',name)
-  files.set(createHash('sha256').update(readFileSync(path)).digest('hex'),path)
+  if(/\.webm$/i.test(name)&&existsSync(path.slice(0,-5)+'.mp3'))continue
+  try{files.set(createHash('sha256').update(readFileSync(path)).digest('hex'),path)}
+  catch(error){if(error.code!=='ENOENT')throw error}
 }
-if(files.size<5)throw Error('Need at least five distinct audio files in tracks/')
 const songs=[]
 mkdirSync('stems/analysis',{recursive:true})
-for(const [digest,path] of [...files].sort(([a],[b])=>a.localeCompare(b))){
-  let raw
-  try{
-    raw=execFileSync('ffmpeg',['-nostdin','-v','error','-i',path,'-vn','-af','pan=mono|c0=c0','-ar','48000','-f','f32le','pipe:1'],{maxBuffer:512*1024**2})
-  }catch(error){console.warn('Skipping',path,error.code);continue}
+function profile(digest,path){
+  const cache=`stems/analysis/${digest}.json`
+  if(existsSync(cache))return JSON.parse(readFileSync(cache))
+  const raw=execFileSync('ffmpeg',['-nostdin','-v','error','-i',path,'-vn','-af','pan=mono|c0=c0','-ar','48000','-f','f32le','pipe:1'],{maxBuffer:512*1024**2})
   const data=new Float32Array(raw.buffer,raw.byteOffset,raw.length/4)
   const buffer={sampleRate:48000,duration:data.length/48000,getChannelData:()=>data}
   const grid=autoGrid(buffer)
   const stats={duration:buffer.duration,...grid,...analyze(buffer,grid.bpm)}
-  writeFileSync(`stems/analysis/${digest}.json`,JSON.stringify(stats))
+  writeFileSync(cache,JSON.stringify(stats))
+  return stats
+}
+for(const [digest,path] of [...files].sort(([a],[b])=>a.localeCompare(b))){
+  let stats
+  try{stats=profile(digest,path)}
+  catch(error){console.warn('Skipping',path,error.message);continue}
   const {sections}=stats
   const windows=[]
   for(let i=0;i+8<=sections.length;i+=2)windows.push(section(sections,i/2))

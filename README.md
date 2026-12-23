@@ -33,7 +33,9 @@ To choose the exact pair, load A and B, pause B, and press **Remix A → B**. Th
 
 Choose **Auto DJ → Preview blend** to jump to five seconds before the planned handoff. **Mix now** instead replans at the current position. The embedded local model ranks tracks and cue points alongside tempo, key, energy and vocal overlap. It runs in the browser without a GPU.
 
-To refit it, place MP3s under `tracks/` and run `node engine/train.mjs` from the project root with FFmpeg on PATH. It deduplicates exact copies, compares naturally adjacent four-second windows against shuffled alternatives and holds out whole tracks for evaluation before fitting `src/continuity.json` on all eligible songs. Its reported accuracy measures that ordering task, **not listener preference**. It doesn't train Demucs or consume crowd votes. Rebuild or refresh the console to use the updated weights.
+Auto DJ compares available candidates at their proposed mix points using timing, local pitch content, bass, loudness, vocal activity and the continuity model. Poor matches get shorter blends or fades. For large libraries it avoids the last 20 songs rather than forcing every track into a set. The manual **Remix A → B** option overrides automatic selection.
+
+To refit after adding songs, run `node engine/train.mjs` from the project root with FFmpeg on PATH once the files have finished copying. Supported audio includes MP3 and WebM. The trainer caches local analysis under `stems/analysis/`, deduplicates exact copies, compares naturally adjacent four-second windows against shuffled alternatives and holds out whole tracks for evaluation before fitting `src/continuity.json` on all eligible songs. Its reported accuracy measures that ordering task, **not listener preference**. It doesn't train Demucs or consume crowd votes. Rebuild or refresh the console to use the updated weights.
 
 ## Local vocal analysis (optional, NVIDIA GPU)
 

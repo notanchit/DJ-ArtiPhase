@@ -14,8 +14,9 @@ async function scan(){
   try{entries=await readdir(folder,{recursive:true,withFileTypes:true})}
   catch(error){if(error.code!=='ENOENT')throw error;entries=[]}
   for(const entry of entries){
-    if(!entry.isFile()||!/\.(mp3|wav|flac|m4a|aac|ogg|opus)$/i.test(entry.name))continue
+    if(!entry.isFile()||!/\.(mp3|webm|wav|flac|m4a|aac|ogg|opus)$/i.test(entry.name))continue
     const path=join(entry.parentPath,entry.name)
+    if(/\.webm$/i.test(path)&&await realpath(path.slice(0,-5)+'.mp3').catch(()=>null))continue
     try{
       if(await realpath(path)!==path)continue
       const hash=createHash('sha256')
@@ -32,7 +33,7 @@ async function scan(){
 
 // Only the host can enumerate tracks or read by digest. Guests get the live mix only.
 export async function profiles(req,res,next){
-  const match=/^\/phase-map\/([a-f0-9]{64})$/.exec(req.url)
+  const match=/^\/phase-(map|analysis)\/([a-f0-9]{64})$/.exec(req.url)
   const riff=/^\/phase-riff\/([a-f0-9]{64})$/.exec(req.url)
   const list=req.url==='/phase-tracks'
   const song=/^\/phase-tracks\/([a-f0-9]{64})$/.exec(req.url)
@@ -60,7 +61,8 @@ export async function profiles(req,res,next){
     return
   }
   try{
-    const data=await readFile(new URL(`../stems/${match[1]}/vocals.json`,import.meta.url))
+    const file=match[1]==='map'?`${match[2]}/vocals.json`:`analysis/${match[2]}.json`
+    const data=await readFile(new URL(`../stems/${file}`,import.meta.url))
     res.writeHead(200,{'Content-Type':'application/json'}).end(data)
   }catch{
     res.writeHead(204).end()

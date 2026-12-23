@@ -75,7 +75,7 @@ export function perform(audio,master,from,to,plan,riff,begin){
     sources.push(source)
   }
   const kit=[0,1,2,3].map(i=>drum(audio,i))
-  const halfTime=from.bpm>135||Math.random()<.35
+  const halfTime=from.bpm>135||from.bpm<105
   const kicks=halfTime?[0,1.5,3.25,4,5.5,6.75]:[0,1,2,2.75,3,4,5,6]
   for(const t of kicks)hit(kit[0],t,0,.34,.81)
   for(const t of halfTime?[2,6]:[1,3,5])hit(kit[1],t,0,.22,.32)
@@ -84,7 +84,7 @@ export function perform(audio,master,from,to,plan,riff,begin){
 
   // Reorder the incoming instrumental into a call, response and accelerating roll.
   const slice=60/to.track.bpm
-  const motif=Math.random()<.5?[0,1,3,2]:[0,2,1,3]
+  const motif=halfTime?[0,1,3,2]:[0,2,1,3]
   // Bring quiet stems forward without boosting silence or separation bleed.
   const data=riff?.getChannelData(0)
   let power=0,count=0

@@ -1,4 +1,5 @@
 import {distance,predict,section} from './continuity.js'
+import {remixPlan} from './remix.js'
 import model from './continuity.json' with {type:'json'}
 
 export const trainingTracks=model.tracks
@@ -99,14 +100,51 @@ function canMatch(from,to,ratio){
 }
 
 export function chooseTrack(current,bpm,pool,position=0,rate=1){
-  let best=null,bestCost=Infinity
+  return chooseMix(current,bpm,pool,position,rate)?.track??null
+}
+
+// Cosine similarity of the prominent notes around the actual handoff, not a global key guess.
+function notes(track,at){
+  if(!track.pitches)return
+  const result=Array(12).fill(0)
+  const i=Math.max(0,Math.floor(at))
+  for(const frame of track.pitches.slice(i,i+4))frame.forEach((x,k)=>result[k]+=x)
+  const norm=Math.hypot(...result)
+  if(norm)return result.map(x=>x/norm)
+}
+
+function fit(from,to,plan,rate){
+  if(!from.sections||!to.sections)return {cost:0}
+  const exit=plan.start+plan.seconds*rate/2-2
+  const a=section(from.sections,exit),b=section(to.sections,plan.entry)
+  const level=Math.abs(a[0]-b[0])
+  const x=notes(from,exit),y=notes(to,plan.entry)
+  const harmony=x&&y?x.reduce((sum,n,k)=>sum+n*y[k],0):.5
+  const continuity=predict(distance(a,b),model)
+  const clash=plan.remix&&!to.vocals&&overlap(from,to,plan.start,plan.entry,Math.min(4,plan.seconds),rate,1)>8
+  const cost=level*.85+Math.abs(a[2]-b[2])*.5+9*(1-harmony)+10*(1-continuity)+(clash?6:0)
+  return {cost,level,harmony,continuity,clash}
+}
+
+export function chooseMix(current,bpm,pool,position=0,rate=1,remix=false,now=false){
+  let best,bestCost=Infinity
   for(const t of pool){
     const ratio=bpm/t.bpm
-    const tempo=canMatch(current,t,ratio)?Math.abs(ratio-1)*100:25
-    const plan=transition(current,t,position,rate)
-    const cost=tempo+Math.abs(t.energy-current.energy)*.2-(compatible(current.key,t.key)?4:0)
-      -10*plan.continuity+(plan.crowded?4:0)
-    if(cost<bestCost){best=t;bestCost=cost}
+    const gap=ratio>0&&Number.isFinite(ratio)?Math.abs(Math.log2(ratio)):1
+    const steady=canMatch(current,t,ratio)
+    let plan=remix&&steady&&Math.abs(ratio-1)<=.055&&remixPlan(current,t,position,rate,now)
+    let match=plan&&fit(current,t,plan,rate)
+    if(!plan||match.level>5||match.harmony<.25||match.continuity<.25||match.clash){
+      plan=transition(current,t,position,rate,now)
+      match=fit(current,t,plan,rate)
+      if(plan.beats>4&&(match.harmony<.25||match.level>5||match.continuity<.25)){
+        plan.seconds*=4/plan.beats
+        plan.beats=4
+      }
+    }
+    const cost=gap*110+(gap>.1?12:0)+(steady?0:6)+(t.stable===false?3:0)+Math.abs(t.energy-current.energy)*.2
+      -(compatible(current.key,t.key)?4:0)+match.cost+(plan.crowded?4:0)-(plan.remix?5:0)
+    if(cost<bestCost){best={track:t,plan,cost};bestCost=cost}
   }
   return best
 }

@@ -2,7 +2,7 @@ import {demos,synth,autoGrid,nearestBeat,envelope,drawLane,waveform} from './aud
 import processorUrl from '@soundtouchjs/audio-worklet/processor?url'
 import {rack,sampler,reversed,scratchSlice} from './performance'
 import {recording,headphones} from './outputs'
-import {analyze,keyLabel,chooseTrack,transition,trainingTracks} from './dj'
+import {analyze,keyLabel,chooseMix,transition,trainingTracks} from './dj'
 import {party} from './party'
 import {perform,remixPlan} from './remix'
 import {midi} from './midi'
@@ -579,11 +579,11 @@ async function queueNext(){
   const {side,pool,played}=session
   const from=decks[side],to=decks[1-side]
   played.add(from.track)
-  if(pool.every(t=>played.has(t))){
-    played.clear()
-    played.add(from.track)
-  }
-  const next=chooseTrack(from.track,from.bpm,pool.filter(t=>!played.has(t)),from.position(),from.rate)
+  // Keep a recent-history window instead of forcing the last unrelated song.
+  if(played.size>Math.min(20,pool.length-1))played.delete(played.values().next().value)
+  const candidates=pool.filter(t=>!played.has(t))
+  const choice=!session.pair&&chooseMix(from.track,from.bpm,candidates,from.position(),from.rate,style.value==='remix')
+  const next=choice?choice.track:to.track
   session.plan=null
   preview.disabled=advance.disabled=true
   $('#next').textContent=`Loading ${next.title}`
@@ -596,15 +596,19 @@ async function queueNext(){
   library()
   session.blending=false
   session.riff=null
-  if((session.pair||style.value==='remix')&&from.bpm&&next.bpm){
+  if((session.pair||choice.plan.remix)&&from.bpm&&next.bpm){
     const riff=await instrumental(next)
     if(session!==run)return
     session.riff=riff
   }
-  session.plan=planMix(from,to,session.pair)
+  session.plan=session.pair?planMix(from,to,true):choice.plan
+  if(session.plan.start<from.position()&&!session.pair){
+    session.plan=transition(from.track,next,from.position(),from.rate,true)
+  }
   $('#next').textContent=`Up next on ${side?'A':'B'} · ${next.title}`
   session.summary=`Local model · ${trainingTracks} tracks · ${next.bpm||'—'} BPM · ${keyLabel(next.key)} · Energy ${next.energy}`
   if(from.track.vocals||next.vocals)session.summary+=' · Vocal map'
+  if(choice)session.summary+=` · ${candidates.length} compared`
   advance.disabled=preview.disabled=!!session.pair
 }
 preview.onclick=()=>{
@@ -618,7 +622,7 @@ preview.onclick=()=>{
 }
 advance.onclick=()=>{
   const {side}=session,from=decks[side]
-  session.plan=planMix(from,decks[1-side],true)
+  session.plan=chooseMix(from.track,from.bpm,[decks[1-side].track],from.position(),from.rate,!!session.plan.remix,true).plan
   advance.disabled=preview.disabled=true
 }
 function conduct(){
@@ -777,6 +781,10 @@ async function addTrack(file,cache,keepBuffer=false){
     const saved=await cache.match(key).catch(()=>null)
     if(saved)stats=await saved.json()
   }
+  if(!stats&&file.digest){
+    const res=await fetch('/phase-analysis/'+digest,{headers:{'X-Phase':'map'}}).catch(()=>null)
+    if(res?.status===200&&res.headers.get('content-type')?.includes('application/json'))stats=await res.json()
+  }
   if(!stats){
     buffer=bytes?await audio.decodeAudioData(bytes):await decode(file)
     const grid=autoGrid(buffer)
@@ -821,7 +829,7 @@ async function scanFolder(){
       return
     }
     const entries=await res.json()
-    const cache=await window.caches?.open('phase-analysis-v1').catch(()=>null)
+    const cache=await window.caches?.open('phase-analysis-v2').catch(()=>null)
     for(const [i,file] of entries.entries()){
       progress.textContent=`Scanning ${i+1}/${entries.length}`
       try{
@@ -834,7 +842,8 @@ async function scanFolder(){
         if(loaded===2&&decks.every(d=>d.track.file)){
           tracks.splice(tracks.indexOf(demos[0]),demos.length)
         }
-        if(loaded===2&&!duel)pair.disabled=auto.disabled=false
+        if(loaded===2&&!duel)pair.disabled=false
+        if(loaded===20&&!duel)auto.disabled=false
         if(loaded<=2||loaded%5===0)library()
       }catch{skipped++}
     }
@@ -842,7 +851,10 @@ async function scanFolder(){
     progress.textContent=skipped?`${skipped} skipped`:''
   }catch{progress.textContent='Folder unavailable · use Import tracks'}
   finally{
-    if(!duel&&!session)pair.disabled=auto.disabled=false
+    if(!duel){
+      auto.disabled=false
+      pair.disabled=!!session
+    }
   }
 }
 $('#keys').onclick=()=>$('#help').showModal()
