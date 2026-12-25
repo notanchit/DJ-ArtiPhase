@@ -1,4 +1,24 @@
 import {drum} from './performance.js'
+import {noteBuffer} from './instruments.js'
+
+// Check the audible entry, including the bar BEFORE a loop drop. A loud
+// syllable alone is not a musical start. Profiles use half-second bins.
+export function entryRisk(track,at){
+  const i=Math.floor(at*2),frames=track.sections
+  if(!frames)return 0
+  const db=j=>frames[j]?.[0]??-60
+  if(db(i)<-36||Math.min(db(i+1),db(i+2))<-40)return 3
+  const voice=track.vocals
+  if(voice){
+    if(voice[i]>=25&&(voice[i-1]>=25||voice[i-2]>=25))return 2
+    if(voice[i]>=85&&voice[i+1]>=85)return 2
+    return voice[i]>=25||voice[i+1]>=25?1:0
+  }
+  // Without isolated vocals, favor the first musical onset over a loud
+  // section already in progress. Don't mistake quiet dialogue for a beat.
+  if(db(i)<-28&&frames[i][1]<-12)return 2
+  return i===0||db(i)-db(i-1)>5||db(i-1)<-36?0:1
+}
 
 // Find a strong bar after a lift, not just the loudest single transient.
 export function dropCue(track,riff){
@@ -9,7 +29,8 @@ export function dropCue(track,riff){
     const i=Math.floor(t*2)
     const level=j=>track.sections[j]?.[0]??-60
     const body=(level(i)+level(i+1)+level(i+2)+level(i+3))/4
-    if(body<-35||level(i)<-40)continue
+    const risk=entryRisk(track,t)
+    if(body<-35||risk>=2)continue
     const lift=Math.min(9,body-level(i-1))
     let riffLevel=0
     if(data){
@@ -23,7 +44,7 @@ export function dropCue(track,riff){
       riffLevel=10*Math.log10(1e-6+power/Math.max(1,count))
       if(riffLevel<-42)continue
     }
-    const score=body+.55*lift+.35*track.sections[i][1]-.03*t+.5*riffLevel
+    const score=body+.55*lift+.35*track.sections[i][1]-.03*t+.5*riffLevel-7*risk
     if(score>best){best=score;cue=t}
   }
   return cue
@@ -40,9 +61,9 @@ export function remixPlan(from,to,position,rate,now=false,riff){
   let start=first
   if(!now){
     let best=-Infinity
-    const target=Math.max(first,position+24*rate,Math.min(65,from.duration*.42))
+    const target=Math.max(first,position+Math.min(38*rate,(from.duration-position)*.65))
     if(target+2*bar>from.duration)return
-    for(let t=nextBar(target);t<=Math.min(target+8*bar,from.duration-2*bar);t+=bar){
+    for(let t=nextBar(target);t<=Math.min(position+54*rate-2*bar,from.duration-2*bar);t+=bar){
       const i=Math.floor(t*2),end=Math.floor((t+2*bar)*2)
       const level=from.sections[i]?.[0]??-60
       const voice=from.vocals?.slice(end-4,end).filter(v=>v>=25).length??0
@@ -53,6 +74,48 @@ export function remixPlan(from,to,position,rate,now=false,riff){
   if(start+2*bar>from.duration)return
   const beat=bar/4/rate
   return {remix:true,start,entry,rate:1,beats:8,seconds:8*beat,beat}
+}
+
+// A percussion-only pivot keeps the two melodies apart. First and last
+// two beats lock to the respective decks; the middle four change tempo.
+export function pivotPlan(from,to,position,rate,now=false){
+  if(!from.bpm||!to.bpm)return
+  const beat=60/(from.bpm*rate),target=60/to.bpm
+  if(Math.abs(beat/target-1)<.06)return
+  const plan=remixPlan(from,to,position,rate,now)
+  if(!plan)return
+  const times=[0]
+  for(let i=0;i<8;i++){
+    const weight=Math.max(0,Math.min(1,(i-1)/5))
+    times.push(times[i]+beat+(target-beat)*weight)
+  }
+  if(plan.start+times[8]*rate>from.duration)return
+  return {...plan,pivot:true,times,target,seconds:times[8]}
+}
+
+// Similar tempo changes and energy directions share feedback, even for new songs.
+export function learnPattern(plan,from,to,ratings,previous){
+  if(!plan.remix)return
+  const context=[plan.pivot?'pivot':plan.times?'roll':'build',
+    to.bpm>from.bpm?'up':'down',to.energy>=from.track.energy?'lift':'ease'].join(':')
+  const scores={drive:0,broken:0},counts={drive:2,broken:2}
+  for(const r of ratings){
+    if(r?.context!==context||!Object.hasOwn(scores,r.pattern))continue
+    if(r.rating!=='good'&&r.rating!=='bad')continue
+    scores[r.pattern]+=r.rating==='good'?1:-1
+    counts[r.pattern]++
+  }
+  plan.context=context
+  const delta=scores.drive/counts.drive-scores.broken/counts.broken
+  plan.pattern=delta===0?(previous?.pattern==='drive'?'broken':'drive'):delta>0?'drive':'broken'
+  const last=previous?.variation??ratings.findLast(r=>r?.context===context)?.variation
+  plan.variation=last===undefined?Math.floor(Math.random()*3):(last+1+Math.floor(Math.random()*2))%3
+}
+
+export function learnLevel(previous,reference,fill){
+  if(!(reference>.0001&&fill>.0001))return previous
+  const error=10*Math.log10(reference/fill)
+  return Math.max(-5,Math.min(3,previous+Math.max(-1,Math.min(1,error*.3))))
 }
 
 // Locate an actual attack near a grid line. Compare the 25 ms on either side
@@ -82,13 +145,13 @@ export function loopSwitch(from,to,position,rate,now=false){
   const plan=remixPlan(from,to,position,rate,now)
   if(!plan)return
   const landing=attack(to.buffer,plan.entry)
-  if(!landing||landing.at<4*target)return
+  if(!landing||landing.at<4*target||entryRisk(to,landing.at-4*target)>=2)return
   let loop
   for(let i=-12;i<2;i++){
     const hit=attack(from.buffer,plan.start+i*sourceBeat)
     if(!hit||hit.at+sourceBeat>from.duration)continue
-    const voice=from.vocals?.[Math.floor(hit.at*2)]??0
-    if(voice>=50)continue
+    const voice=Math.max(...(from.vocals?.slice(Math.floor(hit.at*2),Math.ceil((hit.at+sourceBeat)*2))??[0]))
+    if(voice>=20)continue
     const score=hit.score/(1+voice/25)
     if(!loop||score>loop.score)loop={at:hit.at,score}
   }
@@ -101,10 +164,44 @@ export function loopSwitch(from,to,position,rate,now=false){
   return {...plan,entry:landing.at-4*target,seconds:times[8],loopAt:loop.at,times,sourceBeat,target}
 }
 
+// Replace A's backing first, then replace its vocal. Match each stem to its own
+// full mix with complementary gains so the same sound isn't doubled.
+export function performBridge(audio,master,from,to,plan,clips,begin){
+  const bar=plan.seconds/4
+  const sources=[]
+  function envelope(gain,values){
+    gain.cancelScheduledValues(begin)
+    gain.setValueAtTime(values[0],begin)
+    for(let i=1;i<values.length;i++)gain.linearRampToValueAtTime(values[i],begin+i*bar)
+  }
+  function layer(buffer,rate,values){
+    const source=audio.createBufferSource(),gain=audio.createGain()
+    source.buffer=buffer
+    source.playbackRate.value=rate
+    envelope(gain.gain,values)
+    source.connect(gain).connect(master)
+    source.start(begin)
+    source.stop(begin+plan.seconds)
+    sources.push(source)
+  }
+  envelope(from.fade.gain,[1,0,0,0,0])
+  envelope(to.fade.gain,[0,0,0,0,1])
+  layer(clips[0],from.rate,[0,.94,.94,.88,0])
+  layer(clips[1],plan.rate,[0,.86,.9,.94,0])
+  to.stop(plan.entry)
+  to.start(false,begin)
+  return ()=>{
+    for(const source of sources)source.stop()
+    for(const deck of [from,to])deck.fade.gain.cancelScheduledValues(audio.currentTime)
+    if(audio.currentTime<begin+plan.seconds)to.stop(plan.entry)
+  }
+}
+
 // Each hit is scheduled on the audio clock. The UI timer only displays progress.
-export function perform(audio,master,from,to,plan,riff,begin){
+export function perform(audio,master,from,to,plan,riff,begin,drums){
   const {beat,entry,times}=plan,drop=begin+plan.seconds
   const bus=audio.createGain(),sources=[]
+  bus.gain.value=10**((plan.trimDB??0)/20)
   bus.connect(master)
   function time(step){
     if(!times)return begin+step*beat
@@ -125,46 +222,77 @@ export function perform(audio,master,from,to,plan,riff,begin){
     source.stop(end)
     sources.push(source)
   }
+  if(plan.music){
+    const {instrument,notes}=plan.music
+    const samples=new Map()
+    for(const [step,midi,span,volume] of notes){
+      if(!samples.has(midi))samples.set(midi,noteBuffer(audio,instrument,midi))
+      const duration=time(Math.min(8,step+span))-time(step)
+      hit(samples.get(midi),step,0,duration,volume*(riff&&!times ? .7 : 1))
+    }
+  }
   const kit=[0,1,2,3].map(i=>drum(audio,i))
-  const halfTime=from.bpm>135||from.bpm<105
-  const kicks=times?[0,1,4,5,6,7]:halfTime?[0,1.5,3.25,4,5.5,6.75]:[0,1,2,2.75,3,4,5,6]
-  for(const t of kicks)hit(kit[0],t,0,.34,times ? .55 : .81)
-  for(const t of halfTime?[2,6]:[1,3,5])hit(kit[1],t,0,.22,.32)
-  for(let t=.5;t<7;t+=.5)hit(kit[2],t,0,.1,t%1?.24:.11)
-  for(let i=0;i<6;i++)hit(kit[3],6.5+i/4,0,(plan.target??beat)/4,.16+i*.045,1+i*.08)
+  const halfTime=plan.pattern?plan.pattern==='broken':from.bpm>135||from.bpm<105
+  const variation=plan.variation??0
+  const kicks=halfTime?[[0,1.5,3.25,4,5.5,6.75],[0,.75,2.5,4,4.75,6.5],[0,1.75,3,4,5.25,7]]:
+    [[0,1,2,3,4,5,6,7],[0,1,2.5,3,4,5,6.5],[0,1.5,2,3.75,4,5.5,6,7]]
+  for(const t of kicks[variation]){
+    if(drums&&t>=2&&t<5)continue
+    hit(kit[0],t,0,.34,(times ? .55 : .81)*(plan.music ? .82 : 1),plan.music?.kickRate??1)
+  }
+  const accent=2**((variation-1)/12)
+  for(const t of halfTime?[2,6]:[1,3,5])hit(kit[1],t,0,.22,.32,accent)
+  for(let t=.5;t<7;t+=.5)hit(kit[2],t,0,.1,t%1?.24:.11,t%1?accent:accent*.9)
+  const roll=[6,3,4][variation]
+  for(let i=0;i<roll;i++){
+    const step=8-(roll-i)*1.5/roll
+    hit(kit[3],step,0,time(step+1.5/roll)-time(step),.16+i*.24/roll,accent*2**(i/12))
+  }
 
   const out=from.fade.gain,incoming=to.fade.gain
   out.cancelScheduledValues(begin)
   out.setValueAtTime(1,begin)
   incoming.cancelScheduledValues(begin)
-  if(times){
+  if(plan.pivot){
+    out.linearRampToValueAtTime(.78,time(1))
+    out.linearRampToValueAtTime(0,time(3))
+    const sub=drum(audio,6)
+    const speed=plan.music?2**((plan.music.bass-33)/12):1
+    for(const step of halfTime?[3,4.5,6]:[3,4,5,6])hit(sub,step,0,.32,.44,speed)
+    hit(drum(audio,7),5,0,drop-time(5),.17,1.6/(drop-time(5)))
+    incoming.setValueAtTime(0,drop)
+    incoming.linearRampToValueAtTime(1,drop+.008)
+  }else if(times){
     const sweep=audio.createBiquadFilter()
     sweep.type='highpass'
     sweep.frequency.setValueAtTime(35,time(2))
     sweep.frequency.exponentialRampToValueAtTime(1500,drop)
     sweep.connect(bus)
-    // Re-trigger with short envelopes instead of hard loop boundaries.
+    // Never repeat a slice of the stereo song: it may contain a sung syllable.
     for(let i=2;i<8;i++){
       const count=i<5?1:i<7?2:4
       const length=times[i+1]-times[i]
       for(let n=0;n<count;n++){
-        hit(from.track.buffer,i+n/count,plan.loopAt,length/count,.94-(i-2)*.105,plan.sourceBeat/length,sweep)
+        hit(drums||kit[3],i+n/count,0,length/count,drums ? .94-(i-2)*.105 : .2,plan.sourceBeat/length,sweep)
       }
     }
-    out.linearRampToValueAtTime(.85,time(2)-.045)
-    out.linearRampToValueAtTime(0,time(2))
+    out.linearRampToValueAtTime(.85,time(1))
+    out.linearRampToValueAtTime(0,time(drums?3:4))
     incoming.setValueAtTime(0,time(4))
     incoming.linearRampToValueAtTime(.7,time(4)+.045)
     incoming.linearRampToValueAtTime(1,drop)
   }else{
-    hooks(hit,to.track,riff,entry,beat,halfTime)
+    if(riff&&entry>=4*60/to.track.bpm){
+      const speed=60/to.track.bpm/beat
+      hit(riff,4,entry-4*beat*speed,4*beat,.7,speed)
+    }
     out.linearRampToValueAtTime(.86,begin+beat)
     out.linearRampToValueAtTime(.62,begin+beat*6)
-    out.linearRampToValueAtTime(0,drop-beat*.5)
+    out.linearRampToValueAtTime(0,drop)
     incoming.setValueAtTime(0,drop)
     incoming.linearRampToValueAtTime(1,drop+.008)
   }
-  const launch=times?time(4):drop
+  const launch=times&&!plan.pivot?time(4):drop
   to.stop(entry)
   to.start(false,launch)
   return ()=>{
@@ -173,31 +301,5 @@ export function perform(audio,master,from,to,plan,riff,begin){
     for(const gain of [out,incoming])gain.cancelScheduledValues(audio.currentTime)
     if(audio.currentTime<drop)to.stop(entry)
   }
-
-}
-
-function hooks(hit,track,riff,entry,beat,halfTime){
-  // Reorder the incoming instrumental into a call, response and accelerating roll.
-  const slice=60/track.bpm
-  const motif=halfTime?[0,1,3,2]:[0,2,1,3]
-  // Bring quiet stems forward without boosting silence or separation bleed.
-  const data=riff?.getChannelData(0)
-  let power=0,count=0
-  if(data){
-    for(let i=Math.floor(entry*riff.sampleRate);i<(entry+4*slice)*riff.sampleRate&&i<data.length;i+=8){
-      power+=data[i]**2
-      count++
-    }
-  }
-  const rms=Math.sqrt(power/Math.max(1,count))
-  const sample=rms>.008?riff:track.buffer
-  const level=sample===riff?Math.min(2.5,.21/rms):.85
-  const chop=(t,n,len,gain)=>hit(sample,t,entry+n*slice,Math.min(len*beat,slice),gain*level)
-  chop(0,motif[0],.8,.4)
-  chop(1.5,motif[1],.45,.48)
-  chop(2,motif[2],.9,.55)
-  chop(3.5,motif[1],.45,.55)
-  for(let i=0;i<4;i++)chop(4+i*.5,motif[i],.46,.72)
-  for(let i=0;i<6;i++)chop(6+i*.25,0,.23,.77)
 
 }

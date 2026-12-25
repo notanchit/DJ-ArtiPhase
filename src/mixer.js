@@ -2,10 +2,11 @@ import {demos,synth,autoGrid,nearestBeat,envelope,drawLane,waveform} from './aud
 import processorUrl from '@soundtouchjs/audio-worklet/processor?url'
 import {rack,sampler,reversed,scratchSlice} from './performance'
 import {recording,headphones} from './outputs'
-import {analyze,keyLabel,chooseMix,planSet,transition,trainingTracks} from './dj'
+import {analyze,keyLabel,planSet,setWindow,vocalBridge,transition,trainingTracks,middleCue} from './dj'
 import {party} from './party'
-import {perform,remixPlan,loopSwitch} from './remix'
+import {perform,performBridge,remixPlan,loopSwitch,pivotPlan,learnPattern,learnLevel} from './remix'
 import {midi} from './midi'
+import {arrange,pitchMatch} from './instruments'
 import {languages,indian,languageOf,eligible} from './languages'
 const $=s=>document.querySelector(s)
 const all=s=>[...document.querySelectorAll(s)]
@@ -19,6 +20,14 @@ const audio=new AudioContext({sampleRate:48000})
 const master=audio.createGain()
 const output=master.connect(audio.createDynamicsCompressor())
 output.connect(audio.destination)
+const meter=output.connect(audio.createAnalyser())
+const samples=new Float32Array(meter.fftSize)
+function mixPower(){
+  meter.getFloatTimeDomainData(samples)
+  let power=0
+  for(const x of samples)power+=x*x
+  return power/samples.length
+}
 const clock=t=>[Math.floor(t/60),Math.floor(t%60)].map(n=>String(n).padStart(2,'0')).join(':')
 recording(audio,output,status,clock)
 const monitor=headphones(audio,output)
@@ -97,19 +106,29 @@ function makeDeck(side,index){
   monitor(find('.monitor'),fx.output)
   sampler(audio,input,find,status)
   let track, source, offset=0, started=0, rate=1, repeat=false
-  let locked=false,processor
+  let locked=false,processor,shift=0
+  async function preparePitch(){
+    if(processor)return
+    const {SoundTouchNode}=await import('@soundtouchjs/audio-worklet')
+    processorReady??=SoundTouchNode.register(audio,processorUrl)
+    await processorReady
+    if(processor)return
+    processor=new SoundTouchNode({context:audio})
+    processor.connect(input)
+  }
+  function setShift(value){
+    shift=processor&&!locked?value:0
+    if(processor)processor.pitchSemitones.value=shift
+    keylock.textContent=shift?`Pitch ${shift>0?'+':''}${shift}`:'Key lock'
+    keylock.title=shift?'Restore original pitch':'Keep the original pitch when changing tempo'
+    keylock.setAttribute('aria-pressed',String(locked||!!shift))
+  }
   keylock.onclick=async()=>{
     keylock.disabled=true
     try{
-      if(!processor){
-        const {SoundTouchNode}=await import('@soundtouchjs/audio-worklet')
-        processorReady??=SoundTouchNode.register(audio,processorUrl)
-        await processorReady
-        processor=new SoundTouchNode({context:audio})
-        processor.connect(input)
-      }
-      locked=!locked
-      keylock.setAttribute('aria-pressed',String(locked))
+      await preparePitch()
+      locked=shift?false:!locked
+      setShift(0)
       processor.playbackRate.value=rate
       if(source){
         source.disconnect()
@@ -273,7 +292,7 @@ function makeDeck(side,index){
       source.loopStart=region.start
       source.loopEnd=region.end
     }
-    source.connect(locked?processor:input)
+    source.connect(locked||shift?processor:input)
     started=when
     source.onended=()=>{
       if(backward&&ghost)reverse.click()
@@ -335,6 +354,7 @@ function makeDeck(side,index){
       delete track.reversed
       delete track.peaks
     }
+    setShift(0)
     track=next
     last=-1
     prepare(track)
@@ -447,7 +467,8 @@ function makeDeck(side,index){
     for(const sample of levels)peak=Math.max(peak,Math.abs(sample))
     meter.style.height=Math.min(100,peak*125)+'%'
   }
-  return {load,draw,start,stop,fade,phase,renderPads,position,changeRate,
+  return {load,draw,start,stop,fade,phase,renderPads,position,changeRate,resetFX:fx.reset,preparePitch,setShift,
+    get shift(){return shift},get canShift(){return !!processor&&!locked},
     get rate(){return rate},get looping(){return repeat||region||backward},
     get playing(){return !!source},get track(){return track},get bpm(){return track.bpm*rate}}
 }
@@ -574,7 +595,7 @@ all('[data-rating]').forEach(btn=>btn.onclick=()=>{
   $('#export').hidden=false
   try{
     localStorage.setItem('phase.ratings',JSON.stringify(ratings))
-    status('Rating saved on this device.')
+    status(lastBlend.pattern?'Saved. Auto DJ will use this rating for similar beat changes.':'Rating saved on this device.')
   }catch{status('Storage unavailable. Export ratings before closing this tab.')}
 })
 function bass(index,cut){
@@ -610,6 +631,7 @@ function takeOver(){
 // Return transport and mixer control immediately, without interrupting the music.
 for(const event of ['click','input','pointerdown']){
   $('.console').addEventListener(event,e=>{
+    if(event==='pointerdown'&&e.target.closest('button:not(.disc)'))return
     if(e.target.closest('button:not(.monitor),input,.disc'))takeOver()
   },true)
 }
@@ -625,14 +647,24 @@ async function instrumental(track){
 function planMix(from,to,now=false){
   const args=[from.track,to.track,from.position(),from.rate,now]
   if(session?.pair||style.value==='remix'){
-    const switchPlan=loopSwitch(...args)
+    const switchPlan=pivotPlan(...args)||loopSwitch(...args)
     if(switchPlan)return switchPlan
     const build=remixPlan(...args,session?.riff??duel?.riff)
     if(build)return build
   }
   return transition(...args)
 }
-async function queueNext(){
+async function clip(kind,track,at){
+  const res=await fetch(`/phase-clip/${kind}/${track.digest}/${Math.round(at*1000)}`,{headers:{'X-Phase':'tracks'}})
+  if(!res.ok)throw Error('Stem unavailable')
+  const buffer=await audio.decodeAudioData(await res.arrayBuffer())
+  const data=buffer.getChannelData(0)
+  let power=0
+  for(let i=0;i<data.length;i+=16)power+=data[i]**2
+  if(power*16/data.length<.0001)throw Error('Quiet stem')
+  return buffer
+}
+async function queueNext(overlap=0){
   const run=session
   const {side,pool,played}=session
   const from=decks[side],to=decks[1-side]
@@ -640,7 +672,9 @@ async function queueNext(){
   // Keep a recent-history window instead of forcing the last unrelated song.
   if(played.size>Math.min(20,pool.length-1))played.delete(played.values().next().value)
   const candidates=pool.filter(t=>!played.has(t))
-  const choice=!session.pair&&planSet([...played],candidates,from.position(),from.rate,style.value==='remix',ratings,shuffle.checked)
+  const position=from.position()
+  const window=setWindow(from.track,position,from.rate,overlap)
+  const choice=!session.pair&&planSet([...played],candidates,position,from.rate,style.value==='remix',ratings,shuffle.checked,overlap)
   const next=choice?choice.track:to.track
   session.plan=null
   preview.disabled=advance.disabled=true
@@ -653,20 +687,45 @@ async function queueNext(){
   }
   if(session!==run)return
   library()
+  if(session.pair||style.value==='remix'){
+    try{await to.preparePitch()}catch{processorReady=null}
+    if(session!==run)return
+  }
   session.blending=false
   session.riff=null
+  session.clips=null
+  session.drums=null
+  let bridge=!from.shift&&(session.pair?vocalBridge(from.track,next,from.position(),from.rate,true):choice.plan.bridge&&choice.plan)
+  if(bridge){
+    bridge=middleCue(from.track,next,bridge,from.rate)
+    try{
+      const clips=await Promise.all([clip('voice',from.track,bridge.start),clip('backing',next,bridge.entry)])
+      if(session!==run)return
+      if(bridge.start>from.position()+.18&&clips[0].duration>=bridge.seconds*from.rate&&clips[1].duration>=bridge.seconds*bridge.rate)session.clips=clips
+    }catch{
+      if(session!==run)return
+    }
+  }
   const preferHook=choice?.plan?.remix&&next.vocals&&session.lastTechnique!=='hook'
-  const loop=(session.pair||style.value==='remix')&&!preferHook&&
-    loopSwitch(from.track,next,from.position(),from.rate,session.pair)
-  if(!loop&&(session.pair||choice.plan.remix)&&from.bpm&&next.bpm){
+  const args=[session.pair?from.track:window,next,from.position(),from.rate,session.pair]
+  const loop=!session.clips&&(session.pair||style.value==='remix')&&!preferHook&&
+    (pivotPlan(...args)||loopSwitch(...args))
+  if(loop&&!loop.pivot&&from.track.vocals){
+    const drums=await clip('drums',from.track,loop.loopAt).catch(()=>null)
+    if(session!==run)return
+    session.drums=drums
+  }
+  if(!session.clips&&!loop&&(session.pair||choice.plan.remix)&&from.bpm&&next.bpm){
     const riff=await instrumental(next)
     if(session!==run)return
     session.riff=riff
   }
-  session.plan=loop||(session.pair?planMix(from,to,true):choice.plan)
-  if(session.plan.start<from.position()&&!session.pair){
+  session.plan=session.clips?bridge:loop||(session.pair?planMix(from,to,true):
+    choice.plan.bridge?transition(window,next,position,from.rate):choice.plan)
+  if(session.plan.start<from.position()){
     session.plan=transition(from.track,next,from.position(),from.rate,true)
   }
+  if(!session.plan.bridge)session.plan=middleCue(from.track,next,session.plan,from.rate)
   $('#next').textContent=`Up next on ${side?'A':'B'} · ${next.title}`
   session.summary=`Local model · ${trainingTracks} tracks · ${next.bpm||'—'} BPM · ${keyLabel(next.key)} · Energy ${next.energy}`
   if(from.track.vocals||next.vocals)session.summary+=' · Vocal map'
@@ -686,22 +745,48 @@ preview.onclick=()=>{
 advance.onclick=()=>{
   const {side}=session,from=decks[side]
   const to=decks[1-side]
-  session.plan=(style.value==='remix'&&loopSwitch(from.track,to.track,from.position(),from.rate,true))||
-    chooseMix(from.track,from.bpm,[to.track],from.position(),from.rate,!!session.plan.remix,true).plan
+  session.drums=null
+  const args=[from.track,to.track,from.position(),from.rate,true]
+  const plan=(style.value==='remix'&&(pivotPlan(...args)||loopSwitch(...args)))||
+    (style.value==='remix'&&session.plan.remix&&remixPlan(from.track,to.track,from.position(),from.rate,true))||
+    transition(from.track,to.track,from.position(),from.rate,true)
+  session.plan=middleCue(from.track,to.track,plan,from.rate)
   advance.disabled=preview.disabled=true
 }
 function conduct(){
   const {side,plan}=session
   if(!plan)return
   const from=decks[side],to=decks[1-side]
-  const description=plan.times?`Beat loop ${clock(plan.loopAt)} · ${+from.bpm.toFixed(1)} → ${to.track.bpm} BPM · filter roll → drop`:
-    plan.remix?`8-beat build · ${session.riff?'instrumental':'sample'} chops → drop`:
+  if(plan.remix&&!plan.pattern){
+    learnPattern(plan,from,to.track,ratings,lastBlend)
+    plan.fromShift=from.shift
+    plan.shift=to.canShift?pitchMatch(from.track,to.track,plan,from.shift):0
+    if(plan.shift)session.riff=null
+    plan.music=arrange(from.track,to.track,plan)
+    plan.trimDB=0
+    try{
+      const saved=Number(localStorage.getItem(`phase.trim.${plan.context}.${plan.pattern}`))
+      if(Number.isFinite(saved)&&saved>=-5&&saved<=3)plan.trimDB=saved
+    }catch{}
+    session.levelCheck={before:0,n:0,during:0,m:0,volume:$('#master').value}
+  }
+  const technique=plan.pivot?`Tempo bridge · ${plan.pattern==='drive'?'driving beat':'breakbeat'} · ${Math.round(from.bpm)} → ${to.track.bpm} BPM`:
+    plan.bridge?'16-beat mashup · outgoing vocal + incoming instrumental':
+    plan.times?`${session.drums?'Drum loop '+clock(plan.loopAt):'Custom drums'} · ${+from.bpm.toFixed(1)} → ${to.track.bpm} BPM · filter roll → drop`:
+    plan.remix?`8-beat build · ${session.riff?'instrumental lift':'percussion'} → drop`:
     plan.beats?`${plan.beats}-beat blend · bass swap`:
     plan.crowded?'Quick fade · vocal overlap':
     from.track.stable===false||to.track.stable===false?'Short fade · uncertain grid':'Short fade · no tempo stretch'
+  const description=`${plan.middle?'Mid-song cue':'Cue'} ${clock(plan.entry)} · ${technique}`+
+    (plan.music?` · ${plan.music.instrument}`:'')+
+    (plan.shift?` · Pitch ${plan.shift>0?'+':''}${plan.shift} st`:'')
   if(!session.blending){
     const until=(plan.start-from.position())/from.rate
-    if(from.playing&&until>(plan.remix ? .15 : 0)){
+    if(from.playing&&until>.15){
+      if(plan.remix&&until<=2){
+        session.levelCheck.before+=mixPower()
+        session.levelCheck.n++
+      }
       if(until<=5)preview.disabled=true
       const text=`${session.summary} · ${description} in ${clock(Math.ceil(until))}`
       if($('#plan').textContent!==text)$('#plan').textContent=text
@@ -710,32 +795,45 @@ function conduct(){
     if(!from.playing){
       if(session.duel)return takeOver()
       mix((1-side)*1000)
+      to.stop(plan.entry)
       to.start(false)
       if(session.pair)return takeOver()
       session.side=1-side
       return queueNext()
     }
     session.blending=true
-    session.begin=audio.currentTime+(plan.remix?Math.max(.01,until):until)
+    session.begin=audio.currentTime+Math.max(.01,until)
     advance.disabled=preview.disabled=true
+    to.setShift(plan.shift||0)
     to.changeRate(plan.rate)
-    if(plan.remix){
-      if(plan.times)session.filters=filters.map(k=>k.valueAsNumber)
-      session.cleanup=perform(audio,master,from,to,plan,session.riff,session.begin)
+    if(plan.bridge){
+      session.cleanup=performBridge(audio,master,from,to,plan,session.clips,session.begin)
+    }else if(plan.remix){
+      if(plan.times&&!plan.pivot)session.filters=filters.map(k=>k.valueAsNumber)
+      session.cleanup=perform(audio,master,from,to,plan,session.riff,session.begin,session.drums)
     }else{
       if(plan.beats)bass(1-side,18)
-      to.stop(plan.entry-until*plan.rate)
-      to.start(false)
+      to.stop(plan.entry)
+      to.start(false,session.begin)
     }
     $('#next').textContent=`${from.track.title} → ${to.track.title}`
   }
   const progress=Math.max(0,Math.min(1,(audio.currentTime-session.begin)/plan.seconds))
   const value=1000*(side+(1-2*side)*progress)
-  if(plan.remix){
+  if(plan.bridge){
+    cross.value=value
+    $('#next').textContent=progress<.25?'Bringing in the new backing':progress<.75?'Vocal over new beat':'Handing off the vocal'
+  }else if(plan.remix){
     cross.value=value
     bass(side,Math.min(18,progress*54))
-    let stage=progress<.5?'Hook chops':progress<.75?'Beat switch':'Drum roll'
-    if(plan.times){
+    let stage=progress<.5?'Drum build':progress<.75?'Beat switch':'Drum roll'
+    if(progress>.4&&progress<.8){
+      session.levelCheck.during+=mixPower()
+      session.levelCheck.m++
+    }
+    if(plan.pivot){
+      stage=progress<.35?'Strip to drums':progress<.75?'Tempo shift':'Landing beat'
+    }else if(plan.times){
       const elapsed=progress*plan.seconds
       const open=Math.max(0,Math.min(1,(elapsed-plan.times[4])/(plan.seconds-plan.times[4])))
       for(const i of [side,1-side]){
@@ -745,12 +843,12 @@ function conduct(){
         filters[i].oninput()
       }
       bass(1-side,15*(1-open))
-      stage=elapsed<plan.times[2]?'Filter sweep':elapsed<plan.times[5]?'Beat loop':elapsed<plan.times[7]?'½-beat roll':'¼-beat roll'
+      stage=elapsed<plan.times[2]?'Filter sweep':elapsed<plan.times[5]?'Drum fill':elapsed<plan.times[7]?'½-beat roll':'¼-beat roll'
     }
     if(session.duel)rules.textContent=`${stage} · Drop in ${Math.ceil((1-progress)*8)} beats`
     else $('#next').textContent=`${stage} → ${to.track.title}`
   }else mix(value)
-  if(plan.beats&&!plan.remix){
+  if(plan.beats&&!plan.remix&&!plan.bridge){
     const swap=Math.min(1,Math.max(0,(progress-.4)*5))
     bass(side,18*swap)
     bass(1-side,18*(1-swap))
@@ -758,7 +856,14 @@ function conduct(){
   $('#plan').textContent=`${session.summary} · ${description} · ${Math.round(progress*100)}%`
   if(progress<1)return
   if(plan.remix){
-    session.lastTechnique=plan.times?'loop':'hook'
+    const {before,n,during,m,volume}=session.levelCheck
+    if(n>=10&&m>=10&&$('#master').value===volume){
+      const db=learnLevel(plan.trimDB,before/n,during/m)
+      try{localStorage.setItem(`phase.trim.${plan.context}.${plan.pattern}`,String(db))}catch{}
+    }
+  }
+  if(plan.remix||plan.bridge){
+    session.lastTechnique=plan.bridge?'bridge':plan.times?'loop':'hook'
     restoreSwitch()
     session.cleanup()
     session.cleanup=null
@@ -778,7 +883,7 @@ function conduct(){
   bass(side,0)
   if(session.pair)return takeOver()
   session.side=1-side
-  queueNext()
+  queueNext(plan.times&&!plan.pivot?plan.seconds-plan.times[4]:plan.remix?0:plan.seconds)
 }
 pair.onclick=()=>startSet(true)
 auto.onclick=()=>startSet(false)
@@ -809,6 +914,7 @@ async function startSet(single){
     if(session!==run)return
   }
   if(from.position()>=from.track.duration-.5)from.stop(0)
+  from.resetFX()
   mix(side*1000)
   from.start(false)
   auto.setAttribute('aria-pressed','true')
@@ -1030,9 +1136,12 @@ compete.onclick=()=>{
   if(decks[0].track===decks[1].track||decks.some(d=>d.track.duration<16))return status('Load two different tracks of at least 16 seconds.')
   pair.disabled=style.disabled=true
   const match=duel={id:crypto.randomUUID()}
-  if(style.value==='remix')instrumental(decks[1].track).then(riff=>{
-    if(duel===match)match.riff=riff
-  })
+  if(style.value==='remix'){
+    decks[1].preparePitch().catch(()=>{processorReady=null})
+    instrumental(decks[1].track).then(riff=>{
+      if(duel===match)match.riff=riff
+    })
+  }
   score=[0,0]
   battleStage('human')
 }
@@ -1059,7 +1168,7 @@ setInterval(()=>{
   if(elapsed>=16)return battleStage(duel.round==='human'?'ready':'vote')
   if(duel.round==='bot'&&elapsed>=(style.value==='remix'?3:5)&&!duel.mixed){
     duel.mixed=true
-    const plan=planMix(decks[0],decks[1],true)
+    const plan=middleCue(decks[0].track,decks[1].track,planMix(decks[0],decks[1],true),1)
     session={side:0,duel:true,plan,riff:duel.riff,levels:[0,0],summary:'Battle',timer:setInterval(conduct,25)}
   }
 },100)

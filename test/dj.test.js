@@ -1,8 +1,51 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {analyze,keyLabel,chooseTrack,chooseMix,planSet,transition} from '../src/dj.js'
+import {analyze,keyLabel,chooseTrack,chooseMix,planSet,transition,vocalBridge,middleCue} from '../src/dj.js'
 
 const track={bpm:120,origin:.125,duration:64.125,energy:60,mids:[],key:{root:0,minor:false}}
+
+test('middle cues vary among clean phrases, preserve the exit and reject vocals and silence',()=>{
+  const a={...track,duration:180,sections:Array(360).fill([-14,-3,-6,-10,9]),vocals:Array(360).fill(0)}
+  const plan={start:42,seconds:4,rate:1,entry:.125,remix:true}
+  const first=middleCue(a,a,plan,1,()=>0)
+  const second=middleCue(a,a,plan,1,()=>.5)
+  assert.ok(first.middle&&second.middle&&first.entry!==second.entry)
+  assert.equal((first.entry-a.origin)%8,0)
+  assert.equal(first.start,plan.start)
+  assert.ok(first.entry>=39.6&&second.entry<a.duration-32)
+  assert.equal(middleCue(a,a,plan,1,()=>.99),plan)
+  assert.equal(middleCue(a,{...a,vocals:Array(360).fill(80)},plan,1,()=>0),plan)
+  assert.equal(middleCue(a,{...a,sections:Array(360).fill([-60,0,0,0,0])},plan,1,()=>0),plan)
+})
+
+test('set timing includes the incoming overlap even on long songs and fallback fades',()=>{
+  for(const stable of [true,false]){
+    const a={...track,stable,duration:1800}
+    const {plan}=planSet([a],[{...a}],71,1.02,false,[],false,9)
+    assert.ok(plan.start>71&&(plan.start-71)/1.02+plan.seconds+9<=58.01)
+  }
+})
+
+test('a vocal bridge needs a sustained vocal, compatible tempo and two maps',()=>{
+  const a={...track,sections:Array(129).fill([-15,-4,-6,-9,10]),vocals:Array(129).fill(60)}
+  const backing={...a,vocals:Array(129).fill(0)}
+  assert.equal(vocalBridge(a,backing,0,1).beats,16)
+  assert.equal(vocalBridge(a,a,0,1),undefined)
+  assert.equal(vocalBridge(backing,backing,0,1),undefined)
+  assert.equal(vocalBridge(a,{...backing,bpm:135},0,1),undefined)
+  assert.equal(vocalBridge(a,track,0,1),undefined)
+})
+
+test('both blends and fallback fades skip a long silent lead-in and a vocal already underway',()=>{
+  const sections=Array(129).fill([-15,-4,-6,-9,10])
+  const source={...track,sections}
+  const intro={...source,sections:[...Array(23).fill([-60,0,0,0,0]),...sections.slice(23)],
+    vocals:Array(129).fill(0).fill(70,23,32)}
+  for(const stable of [true,false]){
+    const plan=transition(source,{...intro,stable},0,1)
+    assert.ok(plan.entry>=16&&plan.entry<21)
+  }
+})
 
 test('set planning considers a follow-up and recent energy, not just a single pair',()=>{
   const left={...track,bpm:117,title:'Left'},right={...track,bpm:123.1,title:'Right'}

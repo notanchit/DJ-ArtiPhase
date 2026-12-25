@@ -1,5 +1,5 @@
 import {distance,predict,section} from './continuity.js'
-import {remixPlan} from './remix.js'
+import {entryRisk,remixPlan,loopSwitch,pivotPlan} from './remix.js'
 import model from './continuity.json' with {type:'json'}
 
 export const trainingTracks=model.tracks
@@ -126,13 +126,41 @@ function fit(from,to,plan,rate){
   return {cost,level,harmony,continuity,clash}
 }
 
+// Compare vocal phrases against the next track's backing at the actual mix points.
+export function vocalBridge(from,to,position,rate,now=false){
+  const ratio=from.bpm*rate/to.bpm
+  if(!from.vocals||!to.vocals||!canMatch(from,to,ratio)||Math.abs(ratio-1)>.035)return
+  const bar=240/from.bpm,nextBar=240/to.bpm,origin=from.origin??0
+  const first=origin+Math.ceil((position+(now ? .8 : 32)*rate-origin)/bar)*bar
+  const last=Math.min(from.duration-4*bar,now?first:position+58*rate-4*bar)
+  let best,score=Infinity
+  for(let start=first;start<=last;start+=bar){
+    const voice=from.vocals.slice(Math.floor((start+bar)*2),Math.floor((start+3*bar)*2))
+    if(voice.filter(x=>x>=30).length<voice.length*.55||!voice.length)continue
+    for(let entry=to.origin??0;entry<=Math.min(60,to.duration-4*nextBar-12);entry+=nextBar){
+      // The full mix opens in bar four. Don't reveal a vocal halfway through a line.
+      if(entryRisk(to,entry)===3||entryRisk(to,entry+3*nextBar)>0)continue
+      const plan={bridge:true,start,entry,rate:ratio,beats:16,seconds:4*bar/rate}
+      const match=fit(from,to,plan,rate)
+      if(match.harmony<.48||match.level>4||match.continuity<.32)continue
+      const body=section(to.sections,entry+nextBar)
+      if(body[0]<-24||body[2]<-15)continue
+      const tail=from.vocals[Math.floor((start+3.5*bar)*2)]??0
+      const cost=match.cost+tail*.035+entry*.018
+      if(cost<score){score=cost;best=plan}
+    }
+  }
+  return best
+}
+
 function rankMixes(current,bpm,pool,position,rate,remix,now){
   const choices=[]
   for(const t of pool){
     const ratio=bpm/t.bpm
     const gap=ratio>0&&Number.isFinite(ratio)?Math.abs(Math.log2(ratio)):1
     const steady=canMatch(current,t,ratio)
-    let plan=remix&&steady&&Math.abs(ratio-1)<=.055&&remixPlan(current,t,position,rate,now)
+    let plan=remix&&steady&&Math.abs(ratio-1)<=.055&&
+      (vocalBridge(current,t,position,rate,now)||remixPlan(current,t,position,rate,now))
     let match=plan&&fit(current,t,plan,rate)
     if(!plan||match.level>5||match.harmony<.25||match.continuity<.25||match.clash){
       plan=transition(current,t,position,rate,now)
@@ -143,7 +171,7 @@ function rankMixes(current,bpm,pool,position,rate,remix,now){
       }
     }
     const cost=gap*110+(gap>.1?12:0)+(steady?0:6)+(t.stable===false?3:0)+Math.abs(t.energy-current.energy)*.2
-      -(compatible(current.key,t.key)?4:0)+match.cost+(plan.crowded?4:0)-(plan.remix?5:0)
+      -(compatible(current.key,t.key)?4:0)+match.cost+(plan.crowded?4:0)-(plan.bridge?9:plan.remix?5:0)
     choices.push({track:t,plan,cost,match})
   }
   return choices.sort((a,b)=>a.cost-b.cost)
@@ -154,16 +182,67 @@ export function chooseMix(current,bpm,pool,position=0,rate=1,remix=false,now=fal
 }
 
 // Look ahead only among competitive handoffs. A good follow-up can't rescue a bad first mix.
-export function planSet(history,pool,position,rate,remix,ratings=[],shuffle=false){
+export function setWindow(track,position,rate,overlap=0){
+  return {...track,duration:Math.min(track.duration,position+Math.max(8,58-overlap)*rate)}
+}
+
+export function technique(plan){
+  return plan.bridge?'vocal':plan.pivot?'pivot':plan.times?'roll':plan.remix?'build':plan.beats?'blend':'fade'
+}
+
+// Compare later exits for a fixed destination. Ratings outweigh the weak
+// loudness reward; unrated playback alone isn't evidence of a good mix.
+export function requestMix(from,to,position,rate,elapsed,remix,ratings,shift=0){
+  const gap=from.bpm*rate/to.bpm
+  const context=`${Math.abs(gap-1)<.06?'close':gap>1?'down':'up'}:${to.energy>=from.energy?'lift':'ease'}`
+  const values=new Map()
+  for(const r of ratings){
+    if(r?.requestContext!==context)continue
+    const reward=r.rating==='good'?1:r.rating==='bad'?-1:r.levelReward
+    if(!Number.isFinite(reward))continue
+    const action=technique(r)
+    const weight=r.from?.digest&&r.from.digest===from.digest&&r.to?.digest===to.digest?3:1
+    const v=values.get(action)??{sum:0,n:2}
+    v.sum+=reward*weight
+    v.n+=weight
+    values.set(action,v)
+  }
+  const remaining=Math.min((from.duration-position)/rate,90-elapsed)
+  let best,score=Infinity
+  for(const delay of [32,16,0]){
+    if(delay&&remaining-delay<40)continue
+    const at=position+delay*rate
+    const window=setWindow(from,at,rate,Math.max(0,58+delay-remaining))
+    const args=[window,to,at,rate]
+    const plans=[transition(...args)]
+    if(remix&&remaining>12){
+      if(!shift)plans.push(vocalBridge(...args))
+      plans.push(pivotPlan(...args),loopSwitch(...args))
+      if(Math.abs(gap-1)<.06)plans.push(remixPlan(...args))
+    }
+    for(const plan of plans){
+      if(!plan||plan.start<position||plan.start+plan.seconds*rate>position+remaining*rate+.01)continue
+      const match=fit(from,to,plan,rate)
+      if(plan.remix&&(match.level>7||match.clash)&&!plan.pivot)continue
+      const v=values.get(technique(plan))
+      const cost=match.cost+(plan.crowded?5:0)-(plan.pivot||plan.bridge?6:plan.remix?3:0)
+        -6*(v?v.sum/v.n:0)-delay*.05
+      if(cost<score){best=plan;score=cost}
+    }
+  }
+  return {...(best??transition(from,to,position,rate,true)),requestContext:context}
+}
+
+export function planSet(history,pool,position,rate,remix,ratings=[],shuffle=false,overlap=0){
   const current=history.at(-1),bpm=current.bpm*rate
   const recent=history.slice(-3)
   const trend=(current.energy-recent[0].energy)/Math.max(1,recent.length-1)
   const target=current.energy+Math.max(-6,Math.min(6,trend))
-  const choices=rankMixes(current,bpm,pool,position,rate,remix,false)
+  const choices=rankMixes(setWindow(current,position,rate,overlap),bpm,pool,position,rate,remix,false)
   const same=(saved,track)=>saved?.digest?saved.digest===track.digest:
     saved?.title&&saved.title===track.title&&saved.bpm===track.bpm
   for(const c of choices){
-    c.rating=ratings.findLast(r=>same(r?.from,current)&&same(r.to,c.track))?.rating
+    c.rating=ratings.findLast(r=>r?.rating&&same(r.from,current)&&same(r.to,c.track))?.rating
     c.cost+=c.rating==='bad'?15:c.rating==='good'?-3:0
     c.cost+=Math.abs(c.track.energy-target)*.18
   }
@@ -182,12 +261,12 @@ export function planSet(history,pool,position,rate,remix,ratings=[],shuffle=fals
   for(const c of shortlist.slice(0,4)){
     if(c.cost>limit)break
     const {track,plan,match}=c
-    const after=plan.entry+plan.seconds*plan.rate
+    const after=plan.entry+(plan.remix?0:plan.seconds*plan.rate)
     const nextBpm=track.bpm*plan.rate
     const options=pool.filter(t=>t!==track)
     const proximity=t=>Math.abs(t.bpm-nextBpm)+.25*Math.abs(t.energy-track.energy)
     options.sort((a,b)=>proximity(a)-proximity(b))
-    const follow=chooseMix(track,nextBpm,options.slice(0,10),after,plan.rate,remix)
+    const follow=chooseMix(setWindow(track,after,plan.rate,plan.remix?0:plan.seconds),nextBpm,options.slice(0,10),after,plan.rate,remix)
     const total=c.cost+.22*Math.min(24,follow?.cost??0)
     if(total>=score)continue
     score=total
@@ -216,23 +295,62 @@ function overlap(from,to,start,entry,seconds,rate,ratio){
   return clashes
 }
 
+// Vary only the chosen handoff, not the scores used to rank songs.
+export function middleCue(from,to,plan,rate,random=Math.random){
+  if(!to.bpm||!from.sections||!to.sections||to.duration<65)return plan
+  const bar=240/to.bpm,origin=to.origin??0
+  const first=Math.max(20,to.duration*.22)
+  const last=Math.min(to.duration*.73,to.duration-Math.max(32,plan.seconds*plan.rate+20))
+  const original=fit(from,to,plan,rate)
+  const choices=[]
+  for(let n=Math.ceil((first-origin)/bar);origin+n*bar<=last;n++){
+    const entry=origin+n*bar
+    if(Math.abs(entry-plan.entry)<2*bar||entryRisk(to,entry)!==0)continue
+    const i=Math.floor(entry*2)
+    const lift=to.sections[i][0]-to.sections[i-1][0]
+    // With an uncertain grid require an audible restart, not just a predicted bar.
+    if((to.stable===false||n%4!==0)&&lift<4)continue
+    if(plan.bridge&&entryRisk(to,entry+3*bar)!==0)continue
+    if(plan.times&&!plan.pivot&&entryRisk(to,entry+bar)>=2)continue
+    if(!plan.remix&&!plan.bridge&&overlap(from,to,plan.start,entry,plan.seconds,rate,plan.rate))continue
+    const candidate={...plan,entry,middle:true}
+    const match=fit(from,to,candidate,rate)
+    if(match.clash||match.level>4||match.harmony<(plan.bridge ? .48 : .35)||match.continuity<.32||match.cost>original.cost+1.5)continue
+    const body=section(to.sections,entry+bar)
+    if(body[0]<-29||body[1]>9)continue
+    choices.push({candidate,cost:match.cost-.2*Math.min(8,lift)})
+  }
+  if(!choices.length)return plan
+  choices.sort((a,b)=>a.cost-b.cost)
+  const close=choices.slice(0,4).filter(c=>c.cost<=choices[0].cost+2)
+  return close[Math.floor(random()*(close.length+1))]?.candidate??plan
+}
+
 // Compare nearby exit/entry points. Silence and competing vocals override similarity.
 function windowFor(from,to,position,rate,now,start,entry,seconds,ratio,step){
   const trained=from.sections&&to.sections
   const mapped=from.vocals||to.vocals
+  const cues=[]
+  const stride=to.bpm?240/to.bpm:1
+  const limit=trained?Math.min(60,to.duration-seconds*ratio-4):entry
+  let safest=Infinity
+  for(let cue=entry;cue<=Math.max(entry,limit);cue+=stride){
+    const risk=entryRisk(to,cue)
+    if(risk<safest){safest=risk;cues.length=0}
+    if(risk===safest)cues.push(cue)
+    if(safest===0&&cues.length>=3)break
+  }
   let best,cost=Infinity
   for(let i=0;i<=(now||(!trained&&!mapped)?0:3);i++){
     const exit=start-i*step
     if(exit<position)break
     const a=trained&&section(from.sections,exit+seconds*rate/2-4)
-    for(let j=0;j<=(trained?2:0);j++){
-      const cue=entry+j*step*ratio/rate
-      if(j&&cue+seconds*ratio+4>to.duration)break
+    for(const cue of cues.slice(0,3)){
       const b=trained&&section(to.sections,cue+seconds*ratio/2)
       const continuity=trained?predict(distance(a,b),model):0
       const clashes=overlap(from,to,exit,cue,seconds,rate,ratio)
       const quiet=trained&&Math.min(a[0],b[0],to.sections[Math.floor(cue*2)]?.[0]??-60)<-40
-      const penalty=(quiet?2:0)+(clashes?1+clashes*.05:0)+.04*(i+j)-continuity
+      const penalty=(quiet?2:0)+(clashes?1+clashes*.05:0)+.04*i+.02*(cue-entry)-continuity
       if(penalty<cost){
         cost=penalty
         best={start:exit,entry:cue,continuity,crowded:clashes>0}

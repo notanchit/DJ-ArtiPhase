@@ -27,13 +27,23 @@ Run tests with `node --test`.
 
 ## Auto DJ training
 
+On Remix builds, Phase varies the kick and fill patterns and tunes the kick, bass and melodic notes to the incoming chord. If two estimated chords share a mode and their roots are close, the incoming deck can shift up or down by at most two semitones without changing its BPM. Mapped vocal entries are limited to one semitone. Enable **Key lock** on the incoming deck to opt out. Click **Pitch +1** (or the displayed shift) to restore native pitch. The shift resets on loading another track. Without AudioWorklet support only the generated parts are tuned.
+
+Remix mode can add a synthesized guitar, electric piano, mallet or synth-pluck phrase to an eight-beat transition. Phase estimates a chord at the incoming cue, uses tempo, energy, brightness and vocal activity to select a sound, and shows the choice in the mix plan. It leaves the extra melody out if it cannot find a reliable chord. Smooth mode and isolated vocal mashups stay free of added melodies.
+
+**Mid-song cue** shows the selected starting timestamp in the incoming track. Phase compares alternate phrase starts in the middle 22–73% of the song against the original cue, then varies the choice among close matches. If none pass the entry, timing and compatibility checks, it keeps the original cue. **Preview blend** preserves that choice; **Mix now** replans it.
+
+For a deliberate tempo jump, load two different tempos and select **Remix A → B**. When a usable entry exists and tempos differ by about 6% or more, **Tempo bridge** replaces the overlap with an eight-beat percussion break that changes tempo before the next song lands. Auto DJ still prefers compatible pairs.
+
+On completed beat builds, Phase measures output power before and during the break. It adjusts future percussion levels by at most 1 dB per comparable transition (−5 to +3 dB total). **Smooth** and **Rough** votes also guide the choice of driving or broken rhythms for similar tempo and energy changes across tracks. Both use browser-local storage, not uploaded audio or model retraining.
+
 Open **Languages** before starting Auto DJ. Check one or more tags, or select **Indian mix** and add Spanish or English. **Shuffle languages** favors a different tag when the musical fit is close. **All tracks** clears restrictions. Qawwali is included as a style. Tags are suggestions based on filenames or named folders such as `tracks/Punjabi/`, not speech recognition. Correct them in the library dropdown. Corrections and preferences stay in this browser. Manual decks and battles remain unrestricted.
 
-**Remix** builds an eight-beat break during the song. It samples the incoming instrumental stem when available, otherwise the full mix, adds programmed drums and rhythmic cuts, then drops into an energetic section at the incoming song’s own tempo. This is live sequencing, not a newly trained generative model. When tempo or usable audio is missing it falls back to the regular transition. Choose **Smooth** before starting for classic end-of-song blends. Battles follow the selected style.
+Auto DJ targets handoffs within 58 seconds of playback, counting incoming overlap. **Remix** can layer an isolated outgoing vocal over the next song's drums, bass and other instruments for a 16-beat transition. It requires compatible timing, usable stems for both songs and local FFmpeg. Otherwise the bot can use an instrumental lift, custom percussion, a blend or a fade. **Smooth** uses classic blends at the same set pace.
 
 To choose the exact pair, load A and B, pause B, and press **Remix A → B**. This performs one handoff and leaves B playing. **Take over** cancels the routine.
 
-In Remix mode, the bot also checks both decoded waveforms while the current song plays. **Beat loop** means it found an outgoing attack and an incoming drop within tempo range. It repeats the outgoing beat, changes its playback speed to meet the new tempo, opens the incoming deck's filter over four beats, and tightens the loop to half and quarter beats. The time after **Beat loop** identifies the sampled beat. Without a reliable sample it can use hook chops, a blend or a fade. **Mix now** checks again at your current position.
+**Drum loop** samples only the isolated drum stem, not the full song. Without that stem, the bot uses generated percussion. Auto DJ clears existing deck effects at startup; reverb and echo are still available manually.
 
 Choose **Auto DJ → Preview blend** to jump to five seconds before the planned handoff. **Mix now** instead replans at the current position. The embedded local model ranks tracks and cue points alongside tempo, key, energy and vocal overlap. It runs in the browser without a GPU.
 
