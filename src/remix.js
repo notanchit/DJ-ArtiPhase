@@ -238,7 +238,9 @@ export function perform(audio,master,from,to,plan,riff,begin,drums){
     [[0,1,2,3,4,5,6,7],[0,1,2.5,3,4,5,6.5],[0,1.5,2,3.75,4,5.5,6,7]]
   for(const t of kicks[variation]){
     if(drums&&t>=2&&t<5)continue
-    hit(kit[0],t,0,.34,(times ? .55 : .81)*(plan.music ? .82 : 1),plan.music?.kickRate??1)
+    const overSong=t<(plan.pivot?3:times?4:8)
+    const speed=overSong?plan.music?.outRate:plan.music?.kickRate
+    if(speed)hit(kit[0],t,0,.34,overSong ? .28 : .48,speed)
   }
   const accent=2**((variation-1)/12)
   for(const t of halfTime?[2,6]:[1,3,5])hit(kit[1],t,0,.22,.32,accent)
@@ -259,7 +261,6 @@ export function perform(audio,master,from,to,plan,riff,begin,drums){
     const sub=drum(audio,6)
     const speed=plan.music?2**((plan.music.bass-33)/12):1
     for(const step of halfTime?[3,4.5,6]:[3,4,5,6])hit(sub,step,0,.32,.44,speed)
-    hit(drum(audio,7),5,0,drop-time(5),.17,1.6/(drop-time(5)))
     incoming.setValueAtTime(0,drop)
     incoming.linearRampToValueAtTime(1,drop+.008)
   }else if(times){

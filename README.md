@@ -27,7 +27,13 @@ Run tests with `node --test`.
 
 ## Auto DJ training
 
-On Remix builds, Phase varies the kick and fill patterns and tunes the kick, bass and melodic notes to the incoming chord. If two estimated chords share a mode and their roots are close, the incoming deck can shift up or down by at most two semitones without changing its BPM. Mapped vocal entries are limited to one semitone. Enable **Key lock** on the incoming deck to opt out. Click **Pitch +1** (or the displayed shift) to restore native pitch. The shift resets on loading another track. Without AudioWorklet support only the generated parts are tuned.
+Use **+** in the library to queue songs after the current deck, before or during Auto DJ. Tap a queued title to remove it before its transition starts. Requests override language and recent-play filters; automatic selection resumes when the queue empties. The queue lasts until refresh. Requested mixes compare additional exits up to 90 seconds into playback, counting incoming overlap. **Mix now** skips the wait.
+
+Completed requests are saved in the browser's **Ratings** export with the actual cue, technique and tempo/energy context. When enough audio was measured, the level change supplies a small reward (±0.25). A Smooth (+1) or Rough (−1) vote replaces it. Future requests use the average reward by technique in similar contexts, weighting the same ordered track pair more heavily. This is local feedback-based selection, not retraining the continuity network. No audio is uploaded.
+
+Phase measures local chord and tuning at both decoded cues. Beat blends use **Auto lock** to keep tempo changes from transposing the song. Compatible cues can receive fractional pitch corrections up to two semitones (one for detected vocal entries). Enable **Key lock** to opt out of transposition, or click the displayed pitch to restore native pitch. Loading another track clears the correction. Deck pitch processing requires AudioWorklet.
+
+Remix tunes the kick to the active song, restricts overlapping melodies to shared tones and tunes the break to the incoming chord. If no safe melody is found, **Clean fade** replaces the build rather than forcing a drum pattern.
 
 Remix mode can add a synthesized guitar, electric piano, mallet or synth-pluck phrase to an eight-beat transition. Phase estimates a chord at the incoming cue, uses tempo, energy, brightness and vocal activity to select a sound, and shows the choice in the mix plan. It leaves the extra melody out if it cannot find a reliable chord. Smooth mode and isolated vocal mashups stay free of added melodies.
 

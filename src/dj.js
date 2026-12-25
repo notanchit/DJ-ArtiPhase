@@ -212,7 +212,7 @@ export function requestMix(from,to,position,rate,elapsed,remix,ratings,shift=0){
   for(const delay of [32,16,0]){
     if(delay&&remaining-delay<40)continue
     const at=position+delay*rate
-    const window=setWindow(from,at,rate,Math.max(0,58+delay-remaining))
+    const window={...from,duration:position+Math.min(remaining,delay+58)*rate}
     const args=[window,to,at,rate]
     const plans=[transition(...args)]
     if(remix&&remaining>12){
@@ -225,7 +225,7 @@ export function requestMix(from,to,position,rate,elapsed,remix,ratings,shift=0){
       const match=fit(from,to,plan,rate)
       if(plan.remix&&(match.level>7||match.clash)&&!plan.pivot)continue
       const v=values.get(technique(plan))
-      const cost=match.cost+(plan.crowded?5:0)-(plan.pivot||plan.bridge?6:plan.remix?3:0)
+      const cost=match.cost+(plan.crowded?5:0)-(plan.pivot||plan.bridge?4:plan.remix?3:0)
         -6*(v?v.sum/v.n:0)-delay*.05
       if(cost<score){best=plan;score=cost}
     }

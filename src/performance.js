@@ -101,10 +101,11 @@ export function drum(audio,i){
     const tone=f=>Math.sin(2*Math.PI*f*t)
     let value
     switch(i){
-      case 0:value=tone(48+100*Math.exp(-35*t));break
+      // Integrate the frequency sweep so the kick never dips below its tonic.
+      case 0:value=Math.sin(2*Math.PI*(48*t+100/65*(1-Math.exp(-65*t))));break
       case 1:value=noise*(t<.07?Math.abs(tone(24)):1);break
       case 2:value=(noise-previous)*.45;break
-      case 3:value=.6*noise+.4*tone(190);break
+      case 3:value=.7*noise;break
       case 4:value=.45*(tone(840)+tone(1270));break
       case 5:value=tone(1100-525*x);break
       case 6:value=.7*tone(55)+.3*tone(110);break

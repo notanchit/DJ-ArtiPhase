@@ -1,8 +1,29 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {analyze,keyLabel,chooseTrack,chooseMix,planSet,transition,vocalBridge,middleCue} from '../src/dj.js'
+import {analyze,keyLabel,chooseTrack,chooseMix,planSet,transition,vocalBridge,middleCue,requestMix,technique} from '../src/dj.js'
 
 const track={bpm:120,origin:.125,duration:64.125,energy:60,mids:[],key:{root:0,minor:false}}
+
+test('requests explore later exits without resetting elapsed time on replan',()=>{
+  const a={...track,duration:180,sections:Array(360).fill([-14,-3,-6,-10,9])}
+  for(const remix of [true,false]){
+    const p=requestMix(a,{...a,bpm:150},30,1,8,remix,[])
+    assert.ok(p.start>80&&p.start-30+p.seconds+8<=90)
+    assert.equal(technique(p),remix?'pivot':'fade')
+    const late=requestMix(a,a,100,1.02,75,remix,[])
+    assert.ok(late.start>=100&&(late.start-100)/1.02+late.seconds<=15.01)
+  }
+})
+
+test('request feedback changes technique only in matching contexts',()=>{
+  const a={...track,duration:180,sections:Array(360).fill([-14,-3,-6,-10,9])}
+  const choose=ratings=>requestMix(a,a,0,1,0,true,ratings)
+  const plan=choose([])
+  assert.equal(technique(plan),'build')
+  const rough={...plan,levelReward:.25,rating:'bad'}
+  assert.equal(technique(choose(Array(6).fill(rough))),'blend')
+  assert.equal(technique(choose(Array(6).fill({...rough,requestContext:'down:ease'}))),'build')
+})
 
 test('middle cues vary among clean phrases, preserve the exit and reject vocals and silence',()=>{
   const a={...track,duration:180,sections:Array(360).fill([-14,-3,-6,-10,9]),vocals:Array(360).fill(0)}

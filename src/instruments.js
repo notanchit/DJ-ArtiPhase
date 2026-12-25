@@ -1,3 +1,54 @@
+// Only scan the two decoded cues. The library's one-second chroma cache
+// cannot distinguish a detuned recording from concert pitch.
+export function cueChord(buffer,at){
+  const data=buffer.getChannelData(0),stride=Math.max(1,Math.floor(buffer.sampleRate/4000))
+  const hz=buffer.sampleRate/stride,frame=new Float32Array(Math.round(.4*hz))
+  const bins=Array(12).fill(0)
+  let x=0,y=0
+  for(const offset of [.08,.55,1.02]){
+    const start=Math.round((at+offset)*buffer.sampleRate)
+    if(start+frame.length*stride>data.length)break
+    for(let j=0;j<frame.length;j++){
+      let sum=0
+      for(let k=0;k<stride;k++)sum+=data[start+j*stride+k]
+      frame[j]=sum/stride*(1-Math.cos(2*Math.PI*j/frame.length))
+    }
+    const peaks=[]
+    let a=0,b=0
+    for(let step=47*8;step<=84*8;step++){
+      const factor=2*Math.cos(2*Math.PI*440*2**((step/8-69)/12)/hz)
+      let u=0,v=0
+      for(let j=0;j<frame.length;j++){
+        const next=frame[j]+factor*u-v
+        v=u
+        u=next
+      }
+      const power=u*u+v*v-factor*u*v
+      if(b>a&&b>=power){
+        const correction=.5*(power-a)/(2*b-a-power)
+        peaks.push({note:(step-1+correction)/8,power:b})
+      }
+      a=b;b=power
+    }
+    peaks.sort((a,b)=>b.power-a.power)
+    for(const {note,power} of peaks.slice(0,6)){
+      if(power<1||power<peaks[0].power*.05)break
+      const weight=Math.sqrt(power)
+      bins[Math.round(note)%12]+=weight
+      x+=weight*Math.cos(2*Math.PI*note)
+      y+=weight*Math.sin(2*Math.PI*note)
+    }
+  }
+  const total=bins.reduce((a,b)=>a+b,0)
+  if(!total||Math.hypot(x,y)<.5*total)return
+  const key=chord({pitches:[bins]},0)
+  if(!key)return
+  const {root,minor}=key
+  const third=bins[(root+(minor?3:4))%12],fifth=bins[(root+7)%12]
+  if(bins[root]<total*.15||third+fifth<total*.18||bins[root]+third+fifth<total*.65)return
+  return {...key,tuning:Math.round(100*Math.atan2(y,x)/(2*Math.PI))/100,third:third>total*.1}
+}
+
 // Estimate a local chord from the pitch distribution, not the order of notes.
 function chord(track,at){
   const bins=Array(12).fill(0),i=Math.floor(at)
@@ -15,32 +66,42 @@ function chord(track,at){
   return result
 }
 
-// Move only to a nearby tonic of the same mode. A fifth already fits.
+export function cueKeys(from,to,plan){
+  const detect=(track,at)=>track.buffer?cueChord(track.buffer,at):chord(track,at)
+  return {outgoing:detect(from,plan.start),incoming:detect(to,plan.entry)}
+}
+
+// Prefer a common tonic, but also allow relative major/minor and fine
+// tuning of an existing fifth. Never transpose an already compatible pair.
 export function pitchMatch(from,to,plan,offset=0){
-  if(!plan.remix||plan.bridge)return 0
-  const a=chord(from,plan.start)
-  const b=chord(to,plan.entry+(plan.times&&!plan.pivot?4*plan.target:0))
-  if(!a||!b||a.minor!==b.minor)return 0
-  const shift=(a.root+Math.round(offset)-b.root+18)%12-6
+  if((!plan.remix&&!plan.beats)||plan.bridge)return 0
+  const {outgoing:a,incoming:b}=plan.keys??cueKeys(from,to,plan)
+  if(!a||!b)return 0
+  const relative=a.minor===b.minor?0:a.minor?3:-3
+  if(relative&&(a.third===false||b.third===false))return 0
+  let shift=(a.root+relative+(a.tuning??0)+offset-b.root-(b.tuning??0)+18)%12-6
+  if(!relative&&Math.abs(Math.abs(shift)-5)<.4)shift-=5*Math.sign(shift)
   const voices=to.vocals?.slice(Math.floor(plan.entry*2),Math.floor(plan.entry*2)+8)
-  return Math.abs(shift)<=(voices?.some(x=>x>=25)?1:2)?shift:0
+  if(Math.abs(shift)<.05||Math.abs(shift)>(voices?.some(x=>x>=25)?1:2))return 0
+  return Math.round(shift*100)/100
 }
 
 export function arrange(from,to,plan){
-  const landing=plan.entry+(plan.times&&!plan.pivot?4*plan.target:0)
-  const key=chord(to,landing)
+  const {incoming:key,outgoing}=plan.keys??cueKeys(from,to,plan)
   if(!key)return
-  const i=Math.floor(landing*2)
+  const i=Math.floor(plan.entry*2)
   const frames=to.sections?.slice(i,i+6)??[]
   const treble=frames.reduce((s,f)=>s+f[3],0)/(frames.length||1)
   const busy=to.vocals?.slice(i,i+4).some(v=>v>=30)
   const instrument=busy||to.bpm<100?'Electric piano':
     to.energy>=78&&to.bpm>=125?'Synth pluck':treble<-15?'Mallets':'Guitar'
-  const tonic=(key.root+(plan.shift||0)+12)%12
+  const tonic=(key.root+(key.tuning??0)+(plan.shift||0)+12)%12
   const root=tonic+(tonic>7?48:60)
-  const tones=[root,root+(key.minor?3:4),root+7,root+12]
-  const outgoing=chord(from,plan.start)
-  const shared=outgoing&&tones.filter(note=>[0,outgoing.minor?3:4,7].includes((note-outgoing.root-(plan.fromShift||0)+12)%12))
+  const tones=[root,root+(key.third===false?7:key.minor?3:4),root+7,root+12]
+  const shared=outgoing&&tones.filter(note=>[0,outgoing.minor?3:4,7].some(interval=>{
+    const delta=note-outgoing.root-(outgoing.tuning??0)-(plan.fromShift||0)-interval
+    return Math.abs(delta-12*Math.round(delta/12))<.12
+  }))
   const start=plan.pivot?3:plan.times?2:4
   const notes=[]
   // Only use shared tones while the outgoing harmony is still audible.
@@ -53,15 +114,17 @@ export function arrange(from,to,plan){
   for(const [step,n] of motif){
     const t=start+step
     if(busy&&t>=4&&n!==0&&n!==2)continue
-    if(!plan.times&&!shared?.length&&t<6)continue
-    const pitch=!plan.times&&t<6?shared[n%shared.length]:tones[n]
+    const overlap=!plan.pivot&&t<(plan.times?4:8)
+    if(overlap&&!shared?.length)continue
+    const pitch=overlap?shared[n%shared.length]:tones[n]
     notes.push([t,pitch,instrument==='Electric piano'?1.1:.8,busy ? .12 : .2])
   }
   if(plan.pivot)notes.push([7,root,.86,.19])
-  if(!notes.length)notes.push([7,root,.8,.12])
+  if(!notes.length)return
   // The synthesized kick settles around 48 Hz; keep its fundamental in the low register.
-  const kick=24+tonic
-  return {instrument,notes,bass:root-24,kickRate:440*2**((kick-69)/12)/48}
+  const kickRateFor=n=>440*2**((24+(n+12)%12-69)/12)/48
+  const outRate=outgoing&&kickRateFor(outgoing.root+(outgoing.tuning??0)+(plan.fromShift||0))
+  return {instrument,notes,bass:root-24,kickRate:kickRateFor(tonic),outRate}
 }
 
 // Render short dry one-shots. Each voice has its own attack and partial decay.

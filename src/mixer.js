@@ -2,11 +2,11 @@ import {demos,synth,autoGrid,nearestBeat,envelope,drawLane,waveform} from './aud
 import processorUrl from '@soundtouchjs/audio-worklet/processor?url'
 import {rack,sampler,reversed,scratchSlice} from './performance'
 import {recording,headphones} from './outputs'
-import {analyze,keyLabel,planSet,setWindow,vocalBridge,transition,trainingTracks,middleCue} from './dj'
+import {analyze,keyLabel,planSet,setWindow,vocalBridge,transition,trainingTracks,middleCue,requestMix} from './dj'
 import {party} from './party'
 import {perform,performBridge,remixPlan,loopSwitch,pivotPlan,learnPattern,learnLevel} from './remix'
 import {midi} from './midi'
-import {arrange,pitchMatch} from './instruments'
+import {arrange,pitchMatch,cueKeys} from './instruments'
 import {languages,indian,languageOf,eligible} from './languages'
 const $=s=>document.querySelector(s)
 const all=s=>[...document.querySelectorAll(s)]
@@ -106,7 +106,7 @@ function makeDeck(side,index){
   monitor(find('.monitor'),fx.output)
   sampler(audio,input,find,status)
   let track, source, offset=0, started=0, rate=1, repeat=false
-  let locked=false,processor,shift=0
+  let locked=false,processor,shift=0,autoLock=false
   async function preparePitch(){
     if(processor)return
     const {SoundTouchNode}=await import('@soundtouchjs/audio-worklet')
@@ -116,18 +116,19 @@ function makeDeck(side,index){
     processor=new SoundTouchNode({context:audio})
     processor.connect(input)
   }
-  function setShift(value){
+  function setShift(value,hold=false){
+    autoLock=!!processor&&hold&&!locked
     shift=processor&&!locked?value:0
     if(processor)processor.pitchSemitones.value=shift
-    keylock.textContent=shift?`Pitch ${shift>0?'+':''}${shift}`:'Key lock'
-    keylock.title=shift?'Restore original pitch':'Keep the original pitch when changing tempo'
-    keylock.setAttribute('aria-pressed',String(locked||!!shift))
+    keylock.textContent=shift?`Pitch ${shift>0?'+':''}${shift}`:autoLock?'Auto lock':'Key lock'
+    keylock.title=shift?'Restore original pitch':autoLock?'Release automatic key lock':'Keep the original pitch when changing tempo'
+    keylock.setAttribute('aria-pressed',String(locked||autoLock||!!shift))
   }
   keylock.onclick=async()=>{
     keylock.disabled=true
     try{
       await preparePitch()
-      locked=shift?false:!locked
+      locked=shift?rate!==1:autoLock?false:!locked
       setShift(0)
       processor.playbackRate.value=rate
       if(source){
@@ -292,7 +293,7 @@ function makeDeck(side,index){
       source.loopStart=region.start
       source.loopEnd=region.end
     }
-    source.connect(locked||shift?processor:input)
+    source.connect(locked||shift||autoLock?processor:input)
     started=when
     source.onended=()=>{
       if(backward&&ghost)reverse.click()
@@ -468,7 +469,7 @@ function makeDeck(side,index){
     meter.style.height=Math.min(100,peak*125)+'%'
   }
   return {load,draw,start,stop,fade,phase,renderPads,position,changeRate,resetFX:fx.reset,preparePitch,setShift,
-    get shift(){return shift},get canShift(){return !!processor&&!locked},
+    get shift(){return locked||autoLock||shift?shift:12*Math.log2(rate)},get canShift(){return !!processor&&!locked},
     get rate(){return rate},get looping(){return repeat||region||backward},
     get playing(){return !!source},get track(){return track},get bpm(){return track.bpm*rate}}
 }
@@ -531,8 +532,35 @@ $('#indian').onclick=()=>{
   selected=indian.every(l=>selected.includes(l))?rest:[...rest,...indian]
   saveLanguages()
 }
+const requests=[]
+function toggleRequest(track){
+  const first=requests[0]
+  const active=session&&!session.pair&&!session.duel&&session.played.size
+  const index=requests.indexOf(track)
+  if(index<0){
+    if(active&&track===decks[session.blending?1-session.side:session.side].track)
+      return status('That song is already playing or mixing in.')
+    requests.push(track)
+  }else{
+    if(active&&session.blending&&index===0&&session.requested)return status('This transition has already started.')
+    requests.splice(index,1)
+  }
+  library()
+  if(active&&!session.blending&&requests[0]!==first){
+    // Invalidate any pending deck/stem loads without stopping the playing deck.
+    session={...session}
+    queueNext(session.overlap,true)
+  }
+}
 function library(){
   showLanguages()
+  $('#dj-queue').replaceChildren(...requests.map((track,i)=>{
+    const btn=document.createElement('button')
+    btn.textContent=`${i+1}. ${track.title} ×`
+    btn.setAttribute('aria-label',`Remove ${track.title} from Auto DJ queue`)
+    btn.onclick=()=>toggleRequest(track)
+    return btn
+  }))
   const list=$('#list')
   list.replaceChildren()
   tracks.forEach((track,i)=>{
@@ -559,7 +587,15 @@ function library(){
     cols[4].textContent=keyLabel(track.key)
     cols[5].textContent=track.energy
     cols[6].textContent=clock(track.duration)
-    row.querySelectorAll('button').forEach((btn,j)=>{
+    const add=row.querySelector('.enqueue')
+    const queued=requests.includes(track)
+    add.setAttribute('aria-pressed',String(queued))
+    add.title=`${queued?'Remove from':'Add to'} Auto DJ queue: ${track.title}`
+    add.setAttribute('aria-label',add.title)
+    add.textContent=queued?'−':'+'
+    add.disabled=track.duration<16
+    add.onclick=()=>toggleRequest(track)
+    cols[7].querySelectorAll('button').forEach((btn,j)=>{
       btn.classList.toggle('selected',decks[j].track===track)
       btn.setAttribute('aria-label',`Load ${track.title} onto deck ${btn.textContent}`)
       btn.onclick=async()=>{takeOver();await decks[j].load(track,()=>!session&&!duel);library()}
@@ -589,14 +625,18 @@ $('#export').onclick=()=>{
   link.click()
   setTimeout(()=>URL.revokeObjectURL(link.href),30000)
 }
-all('[data-rating]').forEach(btn=>btn.onclick=()=>{
-  ratings.push({...lastBlend,rating:btn.dataset.rating})
-  $('#feedback').hidden=true
+function saveExample(example){
+  if(!ratings.includes(example))ratings.push(example)
   $('#export').hidden=false
   try{
     localStorage.setItem('phase.ratings',JSON.stringify(ratings))
-    status(lastBlend.pattern?'Saved. Auto DJ will use this rating for similar beat changes.':'Rating saved on this device.')
+    return true
   }catch{status('Storage unavailable. Export ratings before closing this tab.')}
+}
+all('[data-rating]').forEach(btn=>btn.onclick=()=>{
+  lastBlend.rating=btn.dataset.rating
+  $('#feedback').hidden=true
+  if(saveExample(lastBlend))status('Saved. Auto DJ will use this rating for future mixes.')
 })
 function bass(index,cut){
   const knob=lows[index]
@@ -664,38 +704,47 @@ async function clip(kind,track,at){
   if(power*16/data.length<.0001)throw Error('Quiet stem')
   return buffer
 }
-async function queueNext(overlap=0){
+async function queueNext(overlap=0,replan=false){
   const run=session
   const {side,pool,played}=session
   const from=decks[side],to=decks[1-side]
-  played.add(from.track)
+  if(!replan){
+    session.origin=from.position()
+    session.overlap=overlap
+    played.delete(from.track)
+    played.add(from.track)
+    if(!session.pair&&requests[0]===from.track)requests.shift()
+  }
+  session.blending=false
+  session.requested=!session.pair&&requests[0]
   // Keep a recent-history window instead of forcing the last unrelated song.
   if(played.size>Math.min(20,pool.length-1))played.delete(played.values().next().value)
-  const candidates=pool.filter(t=>!played.has(t))
+  const candidates=pool.filter(t=>!played.has(t)&&t!==from.track)
   const position=from.position()
-  const window=setWindow(from.track,position,from.rate,overlap)
-  const choice=!session.pair&&planSet([...played],candidates,position,from.rate,style.value==='remix',ratings,shuffle.checked,overlap)
-  const next=choice?choice.track:to.track
+  const elapsed=overlap+(position-session.origin)/from.rate
+  const window=setWindow(from.track,position,from.rate,elapsed)
+  const choice=!session.pair&&!session.requested&&planSet([...played],candidates,position,from.rate,style.value==='remix',ratings,shuffle.checked,elapsed)
+  const next=session.requested||choice?.track||to.track
   session.plan=null
   preview.disabled=advance.disabled=true
   $('#next').textContent=`Analyzing ${next.title}`
   $('#plan').textContent=''
-  $('#why').textContent=choice?.reason?`Why: ${choice.reason}`:''
+  $('#why').textContent=session.requested?'Your queue · comparing exits up to 90 seconds':choice?.reason?`Why: ${choice.reason}`:''
   if(!await to.load(next,()=>session===run)){
     if(session===run)takeOver()
     return
   }
   if(session!==run)return
   library()
-  if(session.pair||style.value==='remix'){
-    try{await to.preparePitch()}catch{processorReady=null}
-    if(session!==run)return
-  }
-  session.blending=false
+  try{await to.preparePitch()}catch{processorReady=null}
+  if(session!==run)return
   session.riff=null
   session.clips=null
   session.drums=null
-  let bridge=!from.shift&&(session.pair?vocalBridge(from.track,next,from.position(),from.rate,true):choice.plan.bridge&&choice.plan)
+  const requested=session.requested&&requestMix(from.track,next,position,from.rate,elapsed,style.value==='remix',ratings,from.shift)
+  const selectedPlan=requested||choice?.plan
+  let bridge=!from.shift&&from.rate===1&&(session.pair?vocalBridge(from.track,next,from.position(),from.rate,true):selectedPlan.bridge&&selectedPlan)
+  if(bridge&&Math.abs(bridge.rate-1)>.005)bridge=null
   if(bridge){
     bridge=middleCue(from.track,next,bridge,from.rate)
     try{
@@ -708,23 +757,25 @@ async function queueNext(overlap=0){
   }
   const preferHook=choice?.plan?.remix&&next.vocals&&session.lastTechnique!=='hook'
   const args=[session.pair?from.track:window,next,from.position(),from.rate,session.pair]
-  const loop=!session.clips&&(session.pair||style.value==='remix')&&!preferHook&&
+  const loop=requested?(requested.times&&requested):!session.clips&&(session.pair||style.value==='remix')&&!preferHook&&
     (pivotPlan(...args)||loopSwitch(...args))
   if(loop&&!loop.pivot&&from.track.vocals){
     const drums=await clip('drums',from.track,loop.loopAt).catch(()=>null)
     if(session!==run)return
     session.drums=drums
   }
-  if(!session.clips&&!loop&&(session.pair||choice.plan.remix)&&from.bpm&&next.bpm){
+  if(!session.clips&&!loop&&(session.pair||selectedPlan.remix)&&from.bpm&&next.bpm){
     const riff=await instrumental(next)
     if(session!==run)return
     session.riff=riff
   }
   session.plan=session.clips?bridge:loop||(session.pair?planMix(from,to,true):
-    choice.plan.bridge?transition(window,next,position,from.rate):choice.plan)
+    selectedPlan.bridge?transition(window,next,position,from.rate):selectedPlan)
   if(session.plan.start<from.position()){
     session.plan=transition(from.track,next,from.position(),from.rate,true)
   }
+  if(requested)session.plan.requestContext=requested.requestContext
+  session.levelCheck=null
   if(!session.plan.bridge)session.plan=middleCue(from.track,next,session.plan,from.rate)
   $('#next').textContent=`Up next on ${side?'A':'B'} · ${next.title}`
   session.summary=`Local model · ${trainingTracks} tracks · ${next.bpm||'—'} BPM · ${keyLabel(next.key)} · Energy ${next.energy}`
@@ -750,6 +801,8 @@ advance.onclick=()=>{
   const plan=(style.value==='remix'&&(pivotPlan(...args)||loopSwitch(...args)))||
     (style.value==='remix'&&session.plan.remix&&remixPlan(from.track,to.track,from.position(),from.rate,true))||
     transition(from.track,to.track,from.position(),from.rate,true)
+  if(session.requested)plan.requestContext=session.plan.requestContext
+  session.levelCheck=null
   session.plan=middleCue(from.track,to.track,plan,from.rate)
   advance.disabled=preview.disabled=true
 }
@@ -757,25 +810,41 @@ function conduct(){
   const {side,plan}=session
   if(!plan)return
   const from=decks[side],to=decks[1-side]
-  if(plan.remix&&!plan.pattern){
-    learnPattern(plan,from,to.track,ratings,lastBlend)
+  if(plan.beats&&!plan.bridge&&!plan.keys){
+    plan.keys=cueKeys(from.track,to.track,plan)
+    if(plan.remix&&!plan.keys.incoming&&!plan.middle){
+      const alternate=middleCue(from.track,to.track,plan,from.rate,()=>0)
+      if(alternate.middle){
+        const keys=cueKeys(from.track,to.track,alternate)
+        if(keys.incoming)Object.assign(plan,alternate,{keys})
+      }
+    }
     plan.fromShift=from.shift
     plan.shift=to.canShift?pitchMatch(from.track,to.track,plan,from.shift):0
-    if(plan.shift)session.riff=null
+  }
+  if(plan.remix&&!plan.pattern){
+    learnPattern(plan,from,to.track,ratings,lastBlend)
+    if(plan.shift||Math.abs(from.bpm/to.track.bpm-1)>.003)session.riff=null
     plan.music=arrange(from.track,to.track,plan)
+    if(!plan.music){
+      // Don't substitute an unrelated fixed-pitch beat for uncertain harmony.
+      session.plan={start:plan.start,entry:plan.entry,rate:1,beats:0,seconds:Math.min(1.5,plan.seconds),
+        requestContext:plan.requestContext,middle:plan.middle,unpitched:true}
+      return
+    }
     plan.trimDB=0
     try{
       const saved=Number(localStorage.getItem(`phase.trim.${plan.context}.${plan.pattern}`))
       if(Number.isFinite(saved)&&saved>=-5&&saved<=3)plan.trimDB=saved
     }catch{}
-    session.levelCheck={before:0,n:0,during:0,m:0,volume:$('#master').value}
   }
+  if(plan.remix||session.requested)session.levelCheck??={before:0,n:0,during:0,m:0,volume:$('#master').value}
   const technique=plan.pivot?`Tempo bridge · ${plan.pattern==='drive'?'driving beat':'breakbeat'} · ${Math.round(from.bpm)} → ${to.track.bpm} BPM`:
     plan.bridge?'16-beat mashup · outgoing vocal + incoming instrumental':
     plan.times?`${session.drums?'Drum loop '+clock(plan.loopAt):'Custom drums'} · ${+from.bpm.toFixed(1)} → ${to.track.bpm} BPM · filter roll → drop`:
     plan.remix?`8-beat build · ${session.riff?'instrumental lift':'percussion'} → drop`:
     plan.beats?`${plan.beats}-beat blend · bass swap`:
-    plan.crowded?'Quick fade · vocal overlap':
+    plan.unpitched?'Clean fade · uncertain harmony':plan.crowded?'Quick fade · vocal overlap':
     from.track.stable===false||to.track.stable===false?'Short fade · uncertain grid':'Short fade · no tempo stretch'
   const description=`${plan.middle?'Mid-song cue':'Cue'} ${clock(plan.entry)} · ${technique}`+
     (plan.music?` · ${plan.music.instrument}`:'')+
@@ -783,7 +852,7 @@ function conduct(){
   if(!session.blending){
     const until=(plan.start-from.position())/from.rate
     if(from.playing&&until>.15){
-      if(plan.remix&&until<=2){
+      if(session.levelCheck&&until<=2){
         session.levelCheck.before+=mixPower()
         session.levelCheck.n++
       }
@@ -804,7 +873,7 @@ function conduct(){
     session.blending=true
     session.begin=audio.currentTime+Math.max(.01,until)
     advance.disabled=preview.disabled=true
-    to.setShift(plan.shift||0)
+    to.setShift(plan.shift||0,!plan.bridge&&plan.rate!==1)
     to.changeRate(plan.rate)
     if(plan.bridge){
       session.cleanup=performBridge(audio,master,from,to,plan,session.clips,session.begin)
@@ -819,6 +888,10 @@ function conduct(){
     $('#next').textContent=`${from.track.title} → ${to.track.title}`
   }
   const progress=Math.max(0,Math.min(1,(audio.currentTime-session.begin)/plan.seconds))
+  if(session.levelCheck&&progress>.4&&progress<.8){
+    session.levelCheck.during+=mixPower()
+    session.levelCheck.m++
+  }
   const value=1000*(side+(1-2*side)*progress)
   if(plan.bridge){
     cross.value=value
@@ -827,10 +900,6 @@ function conduct(){
     cross.value=value
     bass(side,Math.min(18,progress*54))
     let stage=progress<.5?'Drum build':progress<.75?'Beat switch':'Drum roll'
-    if(progress>.4&&progress<.8){
-      session.levelCheck.during+=mixPower()
-      session.levelCheck.m++
-    }
     if(plan.pivot){
       stage=progress<.35?'Strip to drums':progress<.75?'Tempo shift':'Landing beat'
     }else if(plan.times){
@@ -855,11 +924,17 @@ function conduct(){
   }
   $('#plan').textContent=`${session.summary} · ${description} · ${Math.round(progress*100)}%`
   if(progress<1)return
-  if(plan.remix){
+  if(session.levelCheck){
     const {before,n,during,m,volume}=session.levelCheck
-    if(n>=10&&m>=10&&$('#master').value===volume){
-      const db=learnLevel(plan.trimDB,before/n,during/m)
-      try{localStorage.setItem(`phase.trim.${plan.context}.${plan.pattern}`,String(db))}catch{}
+    if(n>=10&&m>=10&&$('#master').value===volume&&before/n>.0001&&during/m>.0001){
+      if(session.requested){
+        plan.levelChangeDB=10*Math.log10((during/m)/(before/n))
+        plan.levelReward=Math.max(-.25,.25-Math.abs(plan.levelChangeDB)/12)
+      }
+      if(plan.remix){
+        const db=learnLevel(plan.trimDB,before/n,during/m)
+        try{localStorage.setItem(`phase.trim.${plan.context}.${plan.pattern}`,String(db))}catch{}
+      }
     }
   }
   if(plan.remix||plan.bridge){
@@ -877,6 +952,7 @@ function conduct(){
   }
   const features=t=>({title:t.title,digest:t.digest,bpm:t.bpm,key:keyLabel(t.key),energy:t.energy})
   lastBlend={from:features(from.track),to:features(to.track),fromRate:from.rate,...plan}
+  if(session.requested)saveExample(lastBlend)
   $('#feedback strong').textContent=`Rate the blend: ${from.track.title} → ${to.track.title}`
   $('#feedback').hidden=false
   from.stop(0)
