@@ -1,95 +1,106 @@
-# 🎛️ DJ-ArtiPhase
+# DJ-ArtiPhase
 
-**Two decks. One browser. Your next great transition.**
+Phase is a browser-based DJ console. You can mix on two decks yourself, or pick the songs and let Auto DJ figure out where to bring each one in.
 
-Phase is a browser-based DJ console for mixing your own tracks, practicing beatmatching, and sharing a set with friends.
+## Running it locally
 
-## ✨ What's on the decks?
+You'll need Node.js 22.23.4 or later and npm.
 
-- **Mix your way:** dual decks, waveforms, tempo sync, EQ, filters, and a crossfader.
-- **Get creative:** hot cues, loops, beat jumps, scratching, effects, and sample pads.
-- **Let it ride:** Auto DJ and Auto Blend handle transitions when you want a hand.
-- **Play together:** host a listening party, take requests, or battle Auto DJ.
-- **Make it yours:** record your mix, cue tracks in headphones, and map a MIDI controller.
-
-## 🚀 Get spinning
-
-Requires **Node.js 22.23.4 or newer** and npm.
-
-```bash
+```sh
 npm ci
 npm run dev
 ```
 
-Open the local URL shown in your terminal. Phase scans the project’s `tracks/` folder (including subfolders) on the host PC and cues the first two songs without playing them. Add or remove files and refresh to rescan. Exact copies count once. The first scan analyzes each song; later loads reuse cached analysis. An empty folder falls back to demos. You can still use **Import tracks** for other files.
+Open [localhost:4321](http://localhost:4321) or the address printed in the terminal. Phase starts with demo tracks if you haven't added any music yet.
 
-Run tests with `node --test`.
+Put your music in `tracks/` and refresh. Subfolders are fine. The first scan takes a while, but Phase caches the analysis and skips duplicate files. You can also use **Import tracks** to load files from elsewhere.
 
-## Auto DJ training
+## Trying a mix
 
-Use **+** in the library to queue songs after the current deck, before or during Auto DJ. Tap a queued title to remove it before its transition starts. Requests override language and recent-play filters; automatic selection resumes when the queue empties. The queue lasts until refresh. Requested mixes compare additional exits up to 90 seconds into playback, counting incoming overlap. **Mix now** skips the wait.
+Load a song on deck A and another on B. Leave B paused and click **Remix A → B**. Phase makes one transition and leaves B playing.
 
-Completed requests are saved in the browser's **Ratings** export with the actual cue, technique and tempo/energy context. When enough audio was measured, the level change supplies a small reward (±0.25). A Smooth (+1) or Rough (−1) vote replaces it. Future requests use the average reward by technique in similar contexts, weighting the same ordered track pair more heavily. This is local feedback-based selection, not retraining the continuity network. No audio is uploaded.
+For a longer set, start **Auto DJ**. Click **+** next to songs in the library to queue them in order. When the queue runs out, Phase picks the next track using your language preferences and recent play history. Refreshing clears the queue.
 
-Phase measures local chord and tuning at both decoded cues. Beat blends use **Auto lock** to keep tempo changes from transposing the song. Compatible cues can receive fractional pitch corrections up to two semitones (one for detected vocal entries). Enable **Key lock** to opt out of transposition, or click the displayed pitch to restore native pitch. Loading another track clears the correction. Deck pitch processing requires AudioWorklet.
+**Preview blend** jumps to five seconds before the planned switch. **Mix now** picks a new transition from wherever you are in the song. That's worth knowing if you're trying to hear a particular cue again.
 
-Remix tunes the kick to the active song, restricts overlapping melodies to shared tones and tunes the break to the incoming chord. If no safe melody is found, **Clean fade** replaces the build rather than forcing a drum pattern.
+### How Auto DJ picks a transition
 
-Remix mode can add a synthesized guitar, electric piano, mallet or synth-pluck phrase to an eight-beat transition. Phase estimates a chord at the incoming cue, uses tempo, energy, brightness and vocal activity to select a sound, and shows the choice in the mix plan. It leaves the extra melody out if it cannot find a reliable chord. Smooth mode and isolated vocal mashups stay free of added melodies.
+Phase compares the sections it plans to play, so it might skip a quiet intro and come in on a phrase halfway through the next song. It usually aims to switch within a minute. For a song you queued, it can take up to 90 seconds to find a better spot.
 
-**Mid-song cue** shows the selected starting timestamp in the incoming track. Phase compares alternate phrase starts in the middle 22–73% of the song against the original cue, then varies the choice among close matches. If none pass the entry, timing and compatibility checks, it keeps the original cue. **Preview blend** preserves that choice; **Mix now** replans it.
+**Smooth** sticks to blends and fades. **Remix** can change tempo through a short instrumental break or put one song's vocal over another's backing. If the notes don't fit, it can skip the extra instruments and fade instead.
 
-For a deliberate tempo jump, load two different tempos and select **Remix A → B**. When a usable entry exists and tempos differ by about 6% or more, **Tempo bridge** replaces the overlap with an eight-beat percussion break that changes tempo before the next song lands. Auto DJ still prefers compatible pairs.
+Pitch corrections are limited to two semitones, or one when vocals are detected at the entry. Turn on **Key lock** if you want the incoming song left at its original pitch.
 
-On completed beat builds, Phase measures output power before and during the break. It adjusts future percussion levels by at most 1 dB per comparable transition (−5 to +3 dB total). **Smooth** and **Rough** votes also guide the choice of driving or broken rhythms for similar tempo and energy changes across tracks. Both use browser-local storage, not uploaded audio or model retraining.
+After a transition, **Smooth** and **Rough** ratings influence which techniques Phase tries next time. Ratings and completed requests stay in your browser. You can download them as JSON from **Ratings**.
 
-Open **Languages** before starting Auto DJ. Check one or more tags, or select **Indian mix** and add Spanish or English. **Shuffle languages** favors a different tag when the musical fit is close. **All tracks** clears restrictions. Qawwali is included as a style. Tags are suggestions based on filenames or named folders such as `tracks/Punjabi/`, not speech recognition. Correct them in the library dropdown. Corrections and preferences stay in this browser. Manual decks and battles remain unrestricted.
+## Optional extras
 
-Auto DJ targets handoffs within 58 seconds of playback, counting incoming overlap. **Remix** can layer an isolated outgoing vocal over the next song's drums, bass and other instruments for a 16-beat transition. It requires compatible timing, usable stems for both songs and local FFmpeg. Otherwise the bot can use an instrumental lift, custom percussion, a blend or a fade. **Smooth** uses classic blends at the same set pace.
+<details>
+<summary>Separate vocals and instruments</summary>
 
-To choose the exact pair, load A and B, pause B, and press **Remix A → B**. This performs one handoff and leaves B playing. **Take over** cancels the routine.
+You only need this for isolated vocals, backing tracks and drum loops. The rest of the console runs without a GPU.
 
-**Drum loop** samples only the isolated drum stem, not the full song. Without that stem, the bot uses generated percussion. Auto DJ clears existing deck effects at startup; reverb and echo are still available manually.
-
-Choose **Auto DJ → Preview blend** to jump to five seconds before the planned handoff. **Mix now** instead replans at the current position. The embedded local model ranks tracks and cue points alongside tempo, key, energy and vocal overlap. It runs in the browser without a GPU.
-
-Auto DJ compares available candidates at their proposed mix points using timing, local pitch content, bass, loudness, vocal activity and the continuity model. Poor matches get shorter blends or fades. For large libraries it avoids the last 20 songs rather than forcing every track into a set. The manual **Remix A → B** option overrides automatic selection.
-
-The **Why** line shows the match and a possible follow-up, not a locked queue. Auto DJ considers the recent energy trend and looks one transition ahead for up to four close contenders. Your latest **Smooth** or **Rough** rating nudges that song pair in the same direction on future selections. Ratings stay in this browser and do not retrain the model.
-
-To refit after adding songs, run `node engine/train.mjs` from the project root with FFmpeg on PATH once the files have finished copying. Supported audio includes MP3 and WebM. The trainer caches local analysis under `stems/analysis/`, deduplicates exact copies, compares naturally adjacent four-second windows against shuffled alternatives and holds out whole tracks for evaluation before fitting `src/continuity.json` on all eligible songs. Its reported accuracy measures that ordering task, **not listener preference**. It doesn't train Demucs or consume crowd votes. Rebuild or refresh the console to use the updated weights.
-
-## Local vocal analysis (optional, NVIDIA GPU)
-
-On Windows with `uv`, FFmpeg and a CUDA 12.6-compatible driver, run these PowerShell commands from the project root. This uses a separate environment and downloads PyTorch and the pretrained HTDemucs model. No music is uploaded.
+On Windows with an NVIDIA GPU, install [uv](https://docs.astral.sh/uv/), FFmpeg and a CUDA 12.6-compatible driver. With at least one MP3 in `tracks/`, run this in PowerShell:
 
 ```powershell
 uv venv .venv --python 3.13
 uv pip install --torch-backend=cu126 -r engine/requirements.txt
 $songs = (Get-ChildItem tracks -File -Recurse -Filter '*.mp3').FullName
 .\.venv\Scripts\python.exe engine\separate.py --preview $songs[0]
+```
+
+That renders a 12-second preview. To process the whole folder:
+
+```powershell
 .\.venv\Scripts\python.exe engine\separate.py @songs
 ```
 
-The preview only renders 12 seconds. The last command processes the full collection one track at a time, skipping already exported files by SHA-256. Each `stems/<hash>/` contains `source.txt`, four stereo FLACs (vocals, drums, bass, other) and, for full tracks, `vocals.json` with half-second vocal activity estimates. Keep the original MP3s: these files are additional outputs.
+The first run downloads HTDemucs. It processes one song at a time locally and skips completed exports. Keep your originals in `tracks/`. The separate parts and vocal maps go in `stems/`.
 
-After processing, reload the local console and import the **originals**. A **VOX** badge means the map matched the file. Auto DJ checks for competing vocals when choosing the outgoing bar and blend length. It still plays the original stereo mix, not the separate stems. Unprocessed tracks use a rough midrange estimate. The map lookup runs on the host via `npm run dev` or the party server, not static hosting.
+Refresh the console. A **VOX** badge means Phase found the vocal map for that recording.
 
-## 🎉 Host a party
+</details>
 
-On a **trusted private network**, run `npm run party` and open [http://127.0.0.1:4322](http://127.0.0.1:4322) on the host computer. Choose **Party → Start party**, then share the invite for your Wi-Fi address with friends on the same network. Guests can listen, request tracks, and vote in battles.
+<details>
+<summary>Host a listening party</summary>
 
-Keep the host tab open. The room shares the master audio and up to 200 track titles, not the source files or headphone cue. It supports up to 20 guests; audio is unencrypted. **Do not expose the HTTP server to the internet**, and only share music you have permission to stream.
+Run `npm run party` and open [127.0.0.1:4322](http://127.0.0.1:4322) on the host computer. Choose **Party → Start party**, share the Wi-Fi invite and keep the tab open.
 
-## 🤖 Optional: Discord voice
+Up to 20 guests can listen, request tracks and vote in battles. Guests get the master audio and up to 200 track titles, not your source files or headphone cue.
 
-Create a bot in the [Discord developer portal](https://discord.com/developers/applications), invite it with the `bot` scope, and grant **View Channel**, **Connect**, and **Speak** in a regular voice channel. Copy the channel ID using Discord Developer Mode.
+The stream is unencrypted. Keep it on a trusted private network and only share music you have permission to stream.
 
-Add these to a local `.env` file (ignored by Git):
+</details>
+
+<details>
+<summary>Connect a Discord voice channel</summary>
+
+Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications). Invite it with the `bot` scope and grant **View Channel**, **Connect** and **Speak**. Copy the channel ID using Discord Developer Mode.
+
+Create a local `.env` file:
 
 ```ini
 DISCORD_BOT_TOKEN=your_bot_token
 DISCORD_VOICE_CHANNEL=your_numeric_channel_id
 ```
 
-Never share your token or use a `PUBLIC_` prefix. Install optional dependencies with `npm ci --include=optional`, restart `npm run party`, then choose **Party → Start party → Join Discord**. Requests and votes stay in the web room. For Discord without LAN sharing, run `npm run build` followed by `node --env-file=.env server/start.js`.
+Keep the token private. Never prefix it with `PUBLIC_`.
+
+Run `npm ci --include=optional`, restart `npm run party` and choose **Party → Start party → Join Discord**. For Discord without LAN sharing, run `npm run build` followed by `node --env-file=.env server/start.js`.
+
+</details>
+
+<details>
+<summary>Train the continuity model on your library</summary>
+
+Phase ships with a trained model. Adding new songs doesn't require retraining.
+
+To fit the model to your own collection, install FFmpeg, make sure it's on `PATH` and run `node engine/train.mjs`. This caches analysis in `stems/analysis/` and replaces `src/continuity.json`. Refresh or rebuild to use the new weights.
+
+The trainer checks whether the model can tell adjacent four-second sections from shuffled ones on songs it hasn't seen. The accuracy it prints isn't a score for how good a mix sounds. Your browser ratings are separate from this training step.
+
+</details>
+
+## Development
+
+Run `node --test` for the tests. Use `npm run build` and `npm run preview` to check the static build. Folder scanning and stem access need the dev or party server.
